@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="system">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Smart Naming Rules — StreamGrab</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="is-page">
+  <div class="page-container">
+    <header class="page-header">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">✎</div>
+        <span class="brand-title">Smart Naming Rules</span>
+      </div>
+      <div class="header-actions">
+        <a class="btn btn-sm" href="history.html">History</a>
+        <a class="btn btn-sm" href="options.html">Settings</a>
+      </div>
+    </header>
+
+    <section class="page-card">
+      <div class="row-between">
+        <h2 class="section-title" id="form-heading">Add / Edit Rule</h2>
+        <button id="btn-reset-form" class="btn-sm btn-ghost">New Rule</button>
+      </div>
+      <div class="form-grid">
+        <div class="form-field">
+          <label for="rule-name">Rule Name</label>
+          <input id="rule-name" type="text" placeholder="e.g. YouTube Videos" />
+        </div>
+        <div class="form-field">
+          <label for="rule-pattern">Domain or Regex Pattern</label>
+          <input id="rule-pattern" type="text" placeholder="e.g. youtube.com or ^https://vimeo\.com/" />
+          <label class="checkbox-row form-hint">
+            <input id="rule-is-regex" type="checkbox" />
+            Treat pattern as Regular Expression
+          </label>
+        </div>
+        <div class="form-field">
+          <label for="rule-template">Filename Template</label>
+          <input id="rule-template" type="text" value="%title%_%quality%.%ext%" />
+          <span class="form-hint">Tokens: %title%, %domain%, %date%, %time%, %quality%, %ext%</span>
+        </div>
+        <div class="form-field">
+          <label for="rule-subdir">Subdirectory (optional)</label>
+          <input id="rule-subdir" type="text" placeholder="e.g. Videos/%domain%" />
+        </div>
+        <div class="form-field">
+          <label for="rule-max-len">Max Filename Length</label>
+          <input id="rule-max-len" type="number" min="16" max="240" value="120" />
+        </div>
+        <div class="form-field">
+          <label for="rule-replacements">Character Replacements (one per line: from=to)</label>
+          <textarea id="rule-replacements" rows="3" placeholder=" =_&#10;|=-"></textarea>
+        </div>
+      </div>
+      <div class="row-between">
+        <label class="checkbox-row">
+          <input id="rule-enabled" type="checkbox" checked />
+          <span>Rule enabled</span>
+        </label>
+        <button id="btn-save-rule" class="btn-primary">Save Rule</button>
+      </div>
+    </section>
+
+    <section class="page-card">
+      <h2 class="section-title">Live Preview Tester</h2>
+      <div class="form-grid">
+        <div class="form-field">
+          <label for="test-url">Sample URL</label>
+          <input id="test-url" type="url" value="https://www.youtube.com/watch?v=demo123" />
+        </div>
+        <div class="form-field">
+          <label for="test-title">Sample Title</label>
+          <input id="test-title" type="text" value="My Sample Video | 4K Demo" />
+        </div>
+        <div class="form-field">
+          <label for="test-quality">Sample Quality</label>
+          <input id="test-quality" type="text" value="1080p" />
+        </div>
+        <div class="form-field">
+          <label for="test-ext">Extension</label>
+          <input id="test-ext" type="text" value="mp4" />
+        </div>
+      </div>
+      <div class="card">
+        <div class="form-hint">Preview Output (using current form rule or first matching saved rule):</div>
+        <div id="preview-output" class="mono"></div>
+      </div>
+    </section>
+
+    <section class="page-card">
+      <h2 class="section-title">Saved Rules</h2>
+      <div id="rules-list" class="list-stack"></div>
+    </section>
+  </div>
+
+  <script type="module" src="smartnaming.js"></script>
+</body>
+</html>

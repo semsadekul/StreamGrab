@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="system">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Settings — StreamGrab</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="is-page">
+  <div class="page-container">
+    <header class="page-header">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">⚙</div>
+        <span class="brand-title">Settings</span>
+        <span class="badge badge-free">100% Free · No Limits</span>
+      </div>
+      <div class="header-actions">
+        <a class="btn btn-sm" href="history.html">History</a>
+        <a class="btn btn-sm" href="smartnaming.html">Smart Naming</a>
+      </div>
+    </header>
+
+    <form id="options-form" class="list-stack">
+      <section class="page-card">
+        <h2 class="section-title">Downloads &amp; Quality</h2>
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="opt-maxConcurrent">Max Concurrent Downloads (1–10)</label>
+            <input id="opt-maxConcurrent" type="number" min="1" max="10" value="6" />
+          </div>
+          <div class="form-field">
+            <label for="opt-preferredQuality">Preferred Quality</label>
+            <select id="opt-preferredQuality">
+              <option value="highest">Highest Available</option>
+              <option value="1080p">1080p</option>
+              <option value="720p">720p</option>
+              <option value="480p">480p</option>
+              <option value="360p">360p</option>
+              <option value="audio_mp3">Audio Only (MP3)</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="opt-preferredContainer">Preferred Container</label>
+            <select id="opt-preferredContainer">
+              <option value="mp4">MP4</option>
+              <option value="mkv">MKV</option>
+              <option value="webm">WebM</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="opt-audioLanguage">Preferred Audio Language</label>
+            <input id="opt-audioLanguage" type="text" placeholder="e.g. en, es, ja (blank = default)" />
+          </div>
+          <div class="form-field">
+            <label for="opt-subtitleLanguage">Preferred Subtitle Language</label>
+            <input id="opt-subtitleLanguage" type="text" placeholder="e.g. en, fr (blank = none)" />
+          </div>
+        </div>
+      </section>
+
+      <section class="page-card">
+        <h2 class="section-title">Appearance &amp; Interface</h2>
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="opt-theme">Theme</label>
+            <select id="opt-theme">
+              <option value="system">System (Auto)</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="opt-uiMode">Default UI Mode</label>
+            <select id="opt-uiMode">
+              <option value="popup">Compact Popup</option>
+              <option value="sidebar">Side Panel</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="opt-sortOrder">Default Media Sort Order</label>
+            <select id="opt-sortOrder">
+              <option value="smart">Smart</option>
+              <option value="newest">Newest First</option>
+              <option value="oldest">Oldest First</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="opt-previewMode">Media Card Preview</label>
+            <select id="opt-previewMode">
+              <option value="video">Video Thumbnail / Player</option>
+              <option value="image">Image Poster Only</option>
+              <option value="none">None (Compact)</option>
+            </select>
+          </div>
+        </div>
+      </section>
+
+      <section class="page-card">
+        <h2 class="section-title">History &amp; Notifications</h2>
+        <div class="form-grid">
+          <div class="form-field">
+            <label class="checkbox-row">
+              <input id="opt-historyEnabled" type="checkbox" checked />
+              <span>Record download history locally</span>
+            </label>
+          </div>
+          <div class="form-field">
+            <label for="opt-historyRetentionDays">History Retention (days)</label>
+            <input id="opt-historyRetentionDays" type="number" min="1" max="365" value="30" />
+          </div>
+          <div class="form-field">
+            <label class="checkbox-row">
+              <input id="opt-notificationsEnabled" type="checkbox" checked />
+              <span>Show desktop notifications when downloads finish</span>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <div class="row-between">
+        <button id="btn-reset-defaults" type="button" class="btn-ghost">Reset to Defaults</button>
+        <button id="btn-save-options" type="submit" class="btn-primary">Save Settings</button>
+      </div>
+    </form>
+  </div>
+
+  <script type="module" src="options.js"></script>
+</body>
+</html>

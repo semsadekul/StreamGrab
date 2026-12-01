@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="system">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Download History — StreamGrab</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="is-page">
+  <div class="page-container">
+    <header class="page-header">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">◷</div>
+        <span class="brand-title">Download History</span>
+        <span id="retention-badge" class="badge badge-neutral">Retention: 30 days</span>
+      </div>
+      <div class="header-actions">
+        <a class="btn btn-sm" href="smartnaming.html">Smart Naming</a>
+        <a class="btn btn-sm" href="options.html">Settings</a>
+      </div>
+    </header>
+
+    <section class="page-card">
+      <div class="row-between">
+        <input id="history-search" class="search-input" type="search" placeholder="Search history by title, URL, quality, or status..." />
+        <button id="btn-clear-history" class="btn-danger btn-sm">Clear All History</button>
+      </div>
+      <div id="history-disabled-banner" class="badge badge-warning" style="display: none; align-self: flex-start;">
+        History recording is currently disabled in Settings.
+      </div>
+      <div id="history-list" class="list-stack"></div>
+    </section>
+  </div>
+
+  <script type="module" src="history.js"></script>
+</body>
+</html>
