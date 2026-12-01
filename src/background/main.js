@@ -555,9 +555,23 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
           tabId = active?.id ?? -1;
         }
-        if (tabId >= 0 && !probedTabs.has(tabId)) {
-          probedTabs.add(tabId);
-          await probeTabMeta(tabId);
+        if (tabId >= 0) {
+          const existingMedia = getTabMedia(tabId, currentSettings.sortOrder);
+          let shouldProbe = !probedTabs.has(tabId) || existingMedia.length === 0;
+          if (!shouldProbe) {
+            try {
+              const tab = await chrome.tabs.get(tabId);
+              if (tab?.url && /youtube\.com/i.test(tab.url)) {
+                shouldProbe = true;
+              }
+            } catch {
+              // Ignore
+            }
+          }
+          if (shouldProbe) {
+            probedTabs.add(tabId);
+            await probeTabMeta(tabId);
+          }
         }
         return {
           ok: true,

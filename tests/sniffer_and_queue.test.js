@@ -142,7 +142,7 @@ describe('Media Sniffer', () => {
       100000
     );
 
-    // Filter out < 50 KB 206 range probes and range= URLs
+    // Filter out non-googlevideo < 50 KB 206 range probes and range= URLs
     assert.equal(
       classifyMediaResponse({
         url: 'https://cdn.example.com/clip.mp4',
@@ -153,12 +153,23 @@ describe('Media Sniffer', () => {
     );
     assert.equal(
       classifyMediaResponse({
-        url: 'https://rr1---sn.googlevideo.com/videoplayback?id=abc&itag=137&range=0-4095',
+        url: 'https://cdn.example.com/clip.mp4?range=0-4095',
         statusCode: 200,
         responseHeaders: [{ name: 'Content-Type', value: 'video/mp4' }, { name: 'Content-Length', value: '4096' }]
       }),
       null
     );
+
+    // Keep googlevideo.com/videoplayback even with range= and extract clen + itag quality
+    const gv = classifyMediaResponse({
+      url: 'https://rr1---sn.googlevideo.com/videoplayback?id=abc&itag=137&clen=52428800&range=0-4095&rn=1',
+      statusCode: 206,
+      responseHeaders: [{ name: 'Content-Type', value: 'video/mp4' }, { name: 'Content-Length', value: '4096' }]
+    });
+    assert.equal(gv?.mediaType, MEDIA_TYPE.DIRECT);
+    assert.equal(gv?.size, 52428800);
+    assert.equal(gv?.quality, '1080p');
+    assert.ok(!gv?.url?.includes('range='));
 
     assert.equal(classifyMediaResponse({ url: 'https://cdn.example.com/seg01.ts', statusCode: 200 }), null);
     assert.equal(classifyMediaResponse({ url: 'https://cdn.example.com/seg01.m4s', statusCode: 200 }), null);

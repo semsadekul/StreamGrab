@@ -1,7 +1,7 @@
 /**
  * Media response sniffer and per-tab media store.
  * Detects HLS (.m3u8), DASH (.mpd), and direct video/audio streams while ignoring raw segments
- * and tiny range-chunk probes.
+ * and tiny non-stream range probes.
  */
 
 import { MEDIA_TYPE } from '../shared/protocol.js';
@@ -14,6 +14,28 @@ const DIRECT_VIDEO_EXT_RE = /\.(mp4|webm|mkv|mov|m4v|flv|avi|3gp)(\?|#|$)/i;
 const DIRECT_AUDIO_EXT_RE = /\.(mp3|m4a|aac|ogg|opus|wav|flac)(\?|#|$)/i;
 
 export const MIN_DIRECT_CHUNK_BYTES = 50 * 1024; // 50 KB
+
+const YOUTUBE_ITAG_LABELS = {
+  18: { label: '360p', ext: 'mp4', audio: false },
+  22: { label: '720p', ext: 'mp4', audio: false },
+  133: { label: '240p', ext: 'mp4', audio: false },
+  134: { label: '360p', ext: 'mp4', audio: false },
+  135: { label: '480p', ext: 'mp4', audio: false },
+  136: { label: '720p', ext: 'mp4', audio: false },
+  137: { label: '1080p', ext: 'mp4', audio: false },
+  140: { label: 'Audio (m4a)', ext: 'm4a', audio: true },
+  243: { label: '360p', ext: 'webm', audio: false },
+  244: { label: '480p', ext: 'webm', audio: false },
+  247: { label: '720p', ext: 'webm', audio: false },
+  248: { label: '1080p', ext: 'webm', audio: false },
+  251: { label: 'Audio (opus)', ext: 'webm', audio: true },
+  271: { label: '1440p', ext: 'webm', audio: false },
+  298: { label: '720p60', ext: 'mp4', audio: false },
+  299: { label: '1080p60', ext: 'mp4', audio: false },
+  302: { label: '720p60', ext: 'webm', audio: false },
+  303: { label: '1080p60', ext: 'webm', audio: false },
+  313: { label: '2160p (4K)', ext: 'webm', audio: false }
+};
 
 const GENERIC_TITLES = new Set([
   'youtube',
@@ -46,6 +68,35 @@ export function isGenericTitle(title, domain = '') {
   return false;
 }
 
+function isGooglevideoPlayback(url) {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.hostname.endsWith('googlevideo.com') &&
+      parsed.pathname.includes('/videoplayback')
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Strip volatile range/sequence params from googlevideo.com/videoplayback URLs
+ * so downloading fetches the full stream instead of a single 8 KB chunk.
+ */
+export function normalizeMediaUrl(url) {
+  if (!isGooglevideoPlayback(url)) return url;
+  try {
+    const parsed = new URL(url);
+    parsed.searchParams.delete('range');
+    parsed.searchParams.delete('rn');
+    parsed.searchParams.delete('rbuf');
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}
+
 /**
  * Canonicalize a media URL for deduplication in the per-tab store.
  * Deduplicates googlevideo.com/videoplayback URLs by `id` + `itag`.
@@ -54,20 +105,17 @@ export function isGenericTitle(title, domain = '') {
  */
 export function getCanonicalMediaKey(url) {
   if (!url || typeof url !== 'string') return '';
-  try {
-    const parsed = new URL(url);
-    if (
-      parsed.hostname.endsWith('googlevideo.com') &&
-      parsed.pathname.includes('/videoplayback')
-    ) {
+  if (isGooglevideoPlayback(url)) {
+    try {
+      const parsed = new URL(url);
       const itag = parsed.searchParams.get('itag');
       const vid = parsed.searchParams.get('id') || parsed.searchParams.get('ei') || 'yt';
       if (itag) {
         return `googlevideo:${vid}:${itag}`;
       }
+    } catch {
+      // Fallback
     }
-  } catch {
-    // Fallback to raw URL
   }
   return url;
 }
@@ -142,14 +190,43 @@ export function classifyMediaResponse(details) {
     };
   }
 
-  // 3. Direct video/audio
+  // 3. Special handling for YouTube googlevideo.com/videoplayback streams
+  if (isGooglevideoPlayback(url)) {
+    try {
+      const parsed = new URL(url);
+      const itag = Number.parseInt(parsed.searchParams.get('itag') || '0', 10) || 0;
+      const clen = Number.parseInt(parsed.searchParams.get('clen') || '0', 10) || 0;
+      const mimeParam = (parsed.searchParams.get('mime') || contentType || '').toLowerCase();
+      const itagInfo = YOUTUBE_ITAG_LABELS[itag] || null;
+      const isAudioOnly = Boolean(itagInfo?.audio || mimeParam.startsWith('audio/'));
+      const ext = itagInfo?.ext || (mimeParam.includes('webm') ? 'webm' : isAudioOnly ? 'm4a' : 'mp4');
+      const quality = itagInfo?.label || (itag ? `itag-${itag}` : 'source');
+      const totalSize = clen > 0 ? clen : (parsedSize >= MIN_DIRECT_CHUNK_BYTES ? parsedSize : null);
+
+      return {
+        url: normalizeMediaUrl(url),
+        dedupeKey: getCanonicalMediaKey(url),
+        mediaType: MEDIA_TYPE.DIRECT,
+        type: MEDIA_TYPE.DIRECT,
+        mimeType: mimeParam || (isAudioOnly ? 'audio/mp4' : 'video/mp4'),
+        ext,
+        quality,
+        isAudioOnly,
+        size: totalSize
+      };
+    } catch {
+      // Fall through to generic direct handling
+    }
+  }
+
+  // 4. Direct video/audio
   const isVideoMime = contentType.startsWith('video/');
   const isAudioMime = contentType.startsWith('audio/');
   const isVideoExt = DIRECT_VIDEO_EXT_RE.test(url);
   const isAudioExt = DIRECT_AUDIO_EXT_RE.test(url);
 
   if (isVideoMime || isAudioMime || type === 'media' || isVideoExt || isAudioExt) {
-    // Filter out tiny range-chunk hits (e.g., 8.4 KB googlevideo chunks or <50 KB 206 probes)
+    // Filter out tiny range-chunk probes (< 50 KB on 206 or range= requests)
     const hasRangeParam = /[?&]range=/i.test(url);
     if (hasRangeParam && (parsedSize === 0 || parsedSize < MIN_DIRECT_CHUNK_BYTES)) {
       return null;
@@ -198,11 +275,12 @@ export function addDetectedMedia(tabId, item) {
     tabMediaMap.set(tabId, tabStore);
   }
 
-  const key = item.dedupeKey || getCanonicalMediaKey(item.url);
+  const normalizedUrl = normalizeMediaUrl(item.url);
+  const key = item.dedupeKey || getCanonicalMediaKey(normalizedUrl);
   const existing = tabStore.get(key);
   const meta = tabPageMeta.get(tabId);
   const pageUrl = item.pageUrl || meta?.pageUrl || '';
-  const domain = item.domain || extractDomain(pageUrl || item.url);
+  const domain = item.domain || extractDomain(pageUrl || normalizedUrl);
   const mediaType = item.mediaType || existing?.mediaType || MEDIA_TYPE.DIRECT;
   const isManifest = mediaType === MEDIA_TYPE.HLS || mediaType === MEDIA_TYPE.DASH;
 
@@ -220,6 +298,7 @@ export function addDetectedMedia(tabId, item) {
     const updated = {
       ...existing,
       ...item,
+      url: normalizedUrl,
       id: existing.id,
       mediaType,
       type: mediaType,
@@ -246,7 +325,7 @@ export function addDetectedMedia(tabId, item) {
   const created = {
     id: nextMediaId(),
     tabId,
-    url: item.url,
+    url: normalizedUrl,
     pageUrl,
     domain,
     title: candidateTitle,
