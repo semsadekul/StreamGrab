@@ -120,6 +120,75 @@ export function getCanonicalMediaKey(url) {
   return url;
 }
 
+// Progressive formats already contain audio; every other video itag needs an audio track merged in.
+const PROGRESSIVE_ITAGS = new Set([18, 22]);
+
+/** 'googlevideo:<vid>:<itag>' -> { vid, itag } */
+function parseGooglevideoKey(key) {
+  const m = /^googlevideo:([^:]+):(\d+)$/.exec(key || '');
+  return m ? { vid: m[1], itag: Number(m[2]) } : null;
+}
+
+function urlVideoId(url) {
+  try {
+    return new URL(url).searchParams.get('id') || '';
+  } catch {
+    return '';
+  }
+}
+
+/** Key of the YouTube player card whose format URLs share this googlevideo id. */
+function findYoutubeOwnerKey(tabStore, vid) {
+  for (const [key, item] of tabStore) {
+    if (key.startsWith('youtube:') && (item.variants || []).some((v) => urlVideoId(v.url) === vid)) {
+      return key;
+    }
+  }
+  return '';
+}
+
+function variantHeight(v) {
+  return Number.parseInt(v.label || v.quality || '', 10) || 0;
+}
+
+/**
+ * Add one sniffed googlevideo stream to a card's quality list. A sniffed URL replaces the
+ * player's URL for the same itag (the browser just played it), and video-only streams get
+ * the best sniffed audio track so the download has sound.
+ */
+export function mergeStreamVariant(variants, stream) {
+  const id = `yt_${stream.itag}`;
+  const prev = variants.find((v) => v.id === id);
+  const info = YOUTUBE_ITAG_LABELS[stream.itag];
+  const isAudioOnly = Boolean(stream.isAudioOnly || info?.audio);
+  const label = prev?.label || stream.quality || info?.label || `itag-${stream.itag}`;
+  const list = variants.filter((v) => v.id !== id);
+  list.push({
+    ...prev,
+    id,
+    itag: stream.itag,
+    label,
+    quality: label,
+    url: stream.url,
+    size: stream.size || prev?.size || 0,
+    mediaType: MEDIA_TYPE.DIRECT,
+    ext: stream.ext || info?.ext || 'mp4',
+    sniffed: true,
+    ...(isAudioOnly ? { isAudioOnly: true, mode: 'audio_mp3' } : {})
+  });
+
+  const audio =
+    list.find((v) => v.sniffed && v.isAudioOnly && v.ext === 'm4a') ||
+    list.find((v) => v.sniffed && v.isAudioOnly);
+  return list
+    .map((v) => {
+      const itag = v.itag || Number.parseInt(String(v.id).replace('yt_', ''), 10);
+      const needsAudio = !v.isAudioOnly && v.mode !== 'audio_mp3' && !PROGRESSIVE_ITAGS.has(itag);
+      return needsAudio && audio ? { ...v, audioUrl: audio.url } : v;
+    })
+    .sort((a, b) => Boolean(a.isAudioOnly) - Boolean(b.isAudioOnly) || variantHeight(b) - variantHeight(a));
+}
+
 /**
  * Look up a response header case-insensitively.
  * @param {Array<{ name: string, value?: string }>} headers
@@ -275,8 +344,48 @@ export function addDetectedMedia(tabId, item) {
     tabMediaMap.set(tabId, tabStore);
   }
 
-  const normalizedUrl = normalizeMediaUrl(item.url);
-  const key = item.dedupeKey || getCanonicalMediaKey(normalizedUrl);
+  let normalizedUrl = normalizeMediaUrl(item.url);
+  let key = item.dedupeKey || getCanonicalMediaKey(normalizedUrl);
+
+  // YouTube: one card per video. Each sniffed itag (quality or audio) becomes a dropdown choice.
+  const gv = parseGooglevideoKey(key);
+  if (gv) {
+    key = findYoutubeOwnerKey(tabStore, gv.vid) || `googlevideo:${gv.vid}`;
+    const owner = tabStore.get(key);
+    const variants = mergeStreamVariant(owner?.variants || [], { ...item, url: normalizedUrl, itag: gv.itag });
+    if (key.startsWith('youtube:')) {
+      const updated = { ...owner, variants };
+      tabStore.set(key, updated);
+      return updated;
+    }
+    const primary = variants[0];
+    normalizedUrl = primary.url;
+    item = {
+      ...item,
+      url: primary.url,
+      size: primary.size || null,
+      ext: primary.ext,
+      quality: primary.label,
+      isAudioOnly: Boolean(primary.isAudioOnly),
+      variants
+    };
+  } else if (key.startsWith('youtube:') && Array.isArray(item.variants)) {
+    // Re-probes replace the player's format list; keep the sniffed streams and absorb any
+    // stand-alone card built from this video's streams before the player data arrived.
+    const ids = new Set(item.variants.map((v) => urlVideoId(v.url)).filter(Boolean));
+    const sources = [tabStore.get(key)];
+    for (const [k, group] of tabStore) {
+      if (k.startsWith('googlevideo:') && ids.has(k.slice('googlevideo:'.length))) {
+        sources.push(group);
+        tabStore.delete(k);
+      }
+    }
+    let variants = item.variants;
+    for (const v of sources.flatMap((s) => s?.variants || []).filter((v) => v.sniffed)) {
+      variants = mergeStreamVariant(variants, v);
+    }
+    item = { ...item, variants };
+  }
   const existing = tabStore.get(key);
   const meta = tabPageMeta.get(tabId);
   const pageUrl = item.pageUrl || meta?.pageUrl || '';
@@ -358,7 +467,12 @@ export function addDetectedMedia(tabId, item) {
 export function enrichMediaItem(tabId, url, enrichment = {}) {
   const tabStore = tabMediaMap.get(tabId);
   if (!tabStore) return null;
-  const key = getCanonicalMediaKey(url);
+  let key = getCanonicalMediaKey(url);
+  if (!tabStore.has(key)) {
+    // Grouped YouTube cards are stored under a per-video key; find them by their URL.
+    const normalized = normalizeMediaUrl(url);
+    key = [...tabStore].find(([, item]) => item.url === normalized)?.[0] || key;
+  }
   const existing = tabStore.get(key);
   if (!existing) return null;
 

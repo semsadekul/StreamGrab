@@ -216,6 +216,54 @@ describe('Media Sniffer', () => {
     assert.equal(items[0].subtitles.length, 1);
   });
 
+  it('groups every YouTube stream of one video into a single card with a quality dropdown', () => {
+    const tab = 77;
+    const gv = (itag, extra = '') => `https://rr1---sn.googlevideo.com/videoplayback?id=vidX&itag=${itag}&clen=1000${extra}`;
+    for (const itag of [134, 140, 137, 251]) {
+      addDetectedMedia(tab, { ...classifyMediaResponse({ url: gv(itag, '&range=0-99'), statusCode: 206 }), url: gv(itag) });
+    }
+    let cards = getTabMedia(tab);
+    assert.equal(cards.length, 1);
+    const labels = cards[0].variants.map((v) => v.label);
+    assert.deepEqual(labels.slice(0, 2), ['1080p', '360p']);
+    assert.ok(labels.includes('Audio (m4a)') && labels.includes('Audio (opus)'));
+    const v1080 = cards[0].variants.find((v) => v.label === '1080p');
+    assert.equal(v1080.audioUrl, gv(140), 'video-only stream gets the m4a track');
+    assert.equal(cards[0].url, gv(137), 'card defaults to the best video');
+
+    // Player data arrives: the stand-alone card is absorbed, sniffed URLs win for the same itag.
+    addDetectedMedia(tab, {
+      dedupeKey: 'youtube:abc123',
+      url: gv(18, '&player=1'),
+      title: 'Real Title',
+      mediaType: MEDIA_TYPE.DIRECT,
+      variants: [
+        { id: 'yt_18', label: '360p', url: gv(18, '&player=1') },
+        { id: 'yt_137', label: '1080p', url: gv(137, '&player=1'), audioUrl: gv(140, '&player=1') }
+      ]
+    });
+    cards = getTabMedia(tab);
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].title, 'Real Title');
+    const merged = cards[0].variants.find((v) => v.id === 'yt_137');
+    assert.equal(merged.url, gv(137));
+    assert.equal(merged.audioUrl, gv(140));
+    assert.equal(cards[0].variants.find((v) => v.id === 'yt_18').audioUrl, undefined, 'progressive keeps its own audio');
+
+    // A re-probe must not throw the sniffed streams away; later sniffs join the same card.
+    addDetectedMedia(tab, {
+      dedupeKey: 'youtube:abc123',
+      url: gv(18, '&player=1'),
+      mediaType: MEDIA_TYPE.DIRECT,
+      variants: [{ id: 'yt_137', label: '1080p', url: gv(137, '&player=2') }]
+    });
+    addDetectedMedia(tab, { url: gv(136), mediaType: MEDIA_TYPE.DIRECT });
+    cards = getTabMedia(tab);
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].variants.find((v) => v.id === 'yt_137').url, gv(137));
+    assert.ok(cards[0].variants.some((v) => v.id === 'yt_136'));
+  });
+
   it('stores, deduplicates, sorts, and updates page metadata for tab media', () => {
     const m1 = addDetectedMedia(42, {
       url: 'https://cdn.example.com/low.mp4',
