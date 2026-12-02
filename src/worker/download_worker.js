@@ -7,9 +7,11 @@
 
 import { parseM3u8 } from './m3u8_parser.js';
 import { parseMpd } from './mpd_parser.js';
-import { remuxStream, concatUint8Arrays } from './remuxer.js';
+import { remuxToParts, memoryOutput } from './remuxer.js';
 
 const CONCURRENCY = 4;
+// Coalesce small stream chunks before each OPFS write to cut per-write IPC overhead.
+const OUTPUT_WRITE_BYTES = 4 * 1024 * 1024;
 const MAX_RETRIES = 3;
 const FORBIDDEN_HEADERS = new Set([
   'accept-charset',
@@ -119,6 +121,8 @@ async function fetchText(url, opts) {
 /**
  * OPFS-backed segment store to keep peak JS heap usage low on large streams.
  * Falls back transparently to in-memory Uint8Array[] if OPFS is unavailable.
+ * The final Blob references these OPFS files, so the job directory must outlive the
+ * worker: the offscreen document deletes it once the download is saved or fails.
  */
 class SegmentStore {
   constructor(jobId) {
@@ -126,6 +130,7 @@ class SegmentStore {
     this.dirHandle = null;
     this.memoryMap = new Map();
     this.useOpfs = false;
+    this.outputCount = 0;
   }
 
   async init() {
@@ -155,32 +160,48 @@ class SegmentStore {
     this.memoryMap.set(key, bytes);
   }
 
-  async getAll(keys) {
-    const result = [];
-    for (const key of keys) {
-      if (this.memoryMap.has(key)) {
-        result.push(this.memoryMap.get(key));
-        continue;
-      }
-      if (this.useOpfs && this.dirHandle) {
-        const fh = await this.dirHandle.getFileHandle(`${key}.seg`);
-        const file = await fh.getFile();
-        result.push(new Uint8Array(await file.arrayBuffer()));
-      }
-    }
-    return result;
+  /** Disk-backed File (or in-memory bytes) usable as a Blob part without loading it. */
+  async part(key) {
+    if (this.memoryMap.has(key)) return this.memoryMap.get(key);
+    const fh = await this.dirHandle.getFileHandle(`${key}.seg`);
+    return fh.getFile();
   }
 
-  async cleanup() {
-    this.memoryMap.clear();
-    if (this.useOpfs && typeof navigator !== 'undefined' && navigator.storage?.getDirectory) {
-      try {
-        const root = await navigator.storage.getDirectory();
-        await root.removeEntry(`fvd_job_${this.jobId}`, { recursive: true });
-      } catch {
-        // Ignore cleanup errors
+  async bytes(key) {
+    const part = await this.part(key);
+    return part instanceof Uint8Array ? part : new Uint8Array(await part.arrayBuffer());
+  }
+
+  /** Remux-track view over stored keys, read one segment at a time. */
+  track(keys) {
+    return { count: keys.length, read: (i) => this.bytes(keys[i]), part: (i) => this.part(keys[i]) };
+  }
+
+  /** Append-only output file; close() returns a disk-backed File. */
+  async createOutput() {
+    if (!this.useOpfs || !this.dirHandle) return memoryOutput();
+    const fh = await this.dirHandle.getFileHandle(`out_${this.outputCount++}.bin`, { create: true });
+    const writable = await fh.createWritable();
+    let buffered = [];
+    let bufferedBytes = 0;
+    const flush = async () => {
+      if (bufferedBytes === 0) return;
+      await writable.write(buffered.length === 1 ? buffered[0] : new Blob(buffered));
+      buffered = [];
+      bufferedBytes = 0;
+    };
+    return {
+      write: async (bytes) => {
+        buffered.push(bytes);
+        bufferedBytes += bytes.byteLength;
+        if (bufferedBytes >= OUTPUT_WRITE_BYTES) await flush();
+      },
+      close: async () => {
+        await flush();
+        await writable.close();
+        return fh.getFile();
       }
-    }
+    };
   }
 }
 
@@ -409,18 +430,14 @@ async function handleHlsJob(job, signal, store) {
     stage: 'muxing'
   });
 
-  const videoChunks = await store.getAll(videoKeys);
-  const audioChunks = audioKeys.length > 0 ? await store.getAll(audioKeys) : [];
-
-  const muxed = remuxStream({
-    videoChunks,
-    audioChunks,
+  return remuxToParts({
+    video: store.track(videoKeys),
+    audio: store.track(audioKeys),
     videoInit,
     audioInit,
-    mode
+    mode,
+    createOutput: () => store.createOutput()
   });
-
-  return muxed;
 }
 
 async function handleDashJob(job, signal, store) {
@@ -493,19 +510,17 @@ async function handleDashJob(job, signal, store) {
     stage: 'muxing'
   });
 
-  const videoChunks = videoKeys.length > 0 ? await store.getAll(videoKeys) : [];
-  const audioChunks = audioKeys.length > 0 ? await store.getAll(audioKeys) : [];
-
-  return remuxStream({
-    videoChunks,
-    audioChunks,
+  return remuxToParts({
+    video: store.track(videoKeys),
+    audio: store.track(audioKeys),
     videoInit,
     audioInit,
-    mode
+    mode,
+    createOutput: () => store.createOutput()
   });
 }
 
-async function handleDirectJob(job, signal) {
+async function handleDirectJob(job, signal, store) {
   const { jobId, url, mode, headers } = job;
   const startTime = Date.now();
 
@@ -515,7 +530,7 @@ async function handleDirectJob(job, signal) {
   const totalBytes = Number.parseInt(resp.headers.get('content-length') || '0', 10) || 0;
   const contentType = (resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
 
-  const chunks = [];
+  const out = await store.createOutput();
   let bytesReceived = 0;
 
   if (resp.body && resp.body.getReader) {
@@ -528,7 +543,7 @@ async function handleDirectJob(job, signal) {
       const { done, value } = await reader.read();
       if (done) break;
       if (value && value.byteLength > 0) {
-        chunks.push(value);
+        await out.write(value);
         bytesReceived += value.byteLength;
         const elapsedSec = Math.max(0.1, (Date.now() - startTime) / 1000);
         postProgress(jobId, {
@@ -542,11 +557,11 @@ async function handleDirectJob(job, signal) {
     }
   } else {
     const buf = new Uint8Array(await resp.arrayBuffer());
-    chunks.push(buf);
+    await out.write(buf);
     bytesReceived = buf.byteLength;
   }
 
-  const bytes = concatUint8Arrays(chunks);
+  const file = await out.close();
   const urlPath = url.split('?')[0].toLowerCase();
   let ext = 'mp4';
   let mimeType = contentType || 'video/mp4';
@@ -571,7 +586,7 @@ async function handleDirectJob(job, signal) {
     mimeType = 'audio/mp4';
   }
 
-  return { bytes, ext, mimeType };
+  return { parts: [file], ext, mimeType };
 }
 
 async function runJob(job) {
@@ -588,10 +603,11 @@ async function runJob(job) {
     } else if (type === 'dash') {
       result = await handleDashJob(job, controller.signal, store);
     } else {
-      result = await handleDirectJob(job, controller.signal);
+      result = await handleDirectJob(job, controller.signal, store);
     }
 
-    const blob = new Blob([result.bytes], { type: result.mimeType });
+    // Composed from OPFS File parts, so the Blob stays disk-backed regardless of size.
+    const blob = new Blob(result.parts, { type: result.mimeType });
     postProgress(jobId, {
       progress: 1,
       bytesReceived: blob.size,
@@ -623,8 +639,8 @@ async function runJob(job) {
       });
     }
   } finally {
+    // OPFS job dir is removed by the offscreen document (see SegmentStore).
     activeJobs.delete(jobId);
-    await store.cleanup();
   }
 }
 

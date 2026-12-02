@@ -3,9 +3,8 @@ import assert from 'node:assert/strict';
 import {
   concatUint8Arrays,
   detectContainer,
-  transmuxTsToMp4,
   mergeFmp4Tracks,
-  remuxStream
+  remuxToParts
 } from '../src/worker/remuxer.js';
 
 function makeBox(type, payload = new Uint8Array(0)) {
@@ -18,6 +17,18 @@ function makeBox(type, payload = new Uint8Array(0)) {
   }
   out.set(payload, 8);
   return out;
+}
+
+function track(chunks, asBlob = false) {
+  return {
+    count: chunks.length,
+    read: async (i) => chunks[i],
+    part: async (i) => (asBlob ? new Blob([chunks[i]]) : chunks[i])
+  };
+}
+
+async function toBytes(parts) {
+  return new Uint8Array(await new Blob(parts).arrayBuffer());
 }
 
 describe('Remuxer & MP4/TS utilities', () => {
@@ -44,12 +55,13 @@ describe('Remuxer & MP4/TS utilities', () => {
     assert.equal(detectContainer(new Uint8Array([1, 2, 3])), 'unknown');
   });
 
-  it('transmuxTsToMp4 falls back to raw .ts when no valid TS frames are found', () => {
+  it('remuxToParts falls back to raw .ts parts when no valid TS frames are found', async () => {
     const dummy = new Uint8Array(188);
-    const res = transmuxTsToMp4([dummy]);
+    dummy[0] = 0x47;
+    const res = await remuxToParts({ video: track([dummy]) });
     assert.equal(res.ext, 'ts');
     assert.equal(res.mimeType, 'video/mp2t');
-    assert.equal(res.bytes.length, 188);
+    assert.equal((await toBytes(res.parts)).length, 188);
   });
 
   it('mergeFmp4Tracks merges video and audio fMP4 init+media boxes', () => {
@@ -74,26 +86,45 @@ describe('Remuxer & MP4/TS utilities', () => {
     assert.equal(detectContainer(merged), 'fmp4');
   });
 
-  it('remuxStream handles fMP4 video+audio_mp3 mode', () => {
+  it('remuxToParts concatenates fMP4 for video and audio_mp3 modes', async () => {
     const ftyp = makeBox('ftyp', new Uint8Array([0x69, 0x73, 0x6f, 0x6d]));
     const init = concatUint8Arrays([ftyp, makeBox('moov', makeBox('mvhd', new Uint8Array(16)))]);
     const seg = concatUint8Arrays([makeBox('moof', new Uint8Array([1])), makeBox('mdat', new Uint8Array([2]))]);
 
-    const videoRes = remuxStream({
-      videoInit: init,
-      videoChunks: [seg],
-      mode: 'video'
-    });
+    const videoRes = await remuxToParts({ videoInit: init, video: track([seg]), mode: 'video' });
     assert.equal(videoRes.ext, 'mp4');
     assert.equal(videoRes.mimeType, 'video/mp4');
-    assert.ok(videoRes.bytes.length === init.length + seg.length);
+    assert.deepEqual(await toBytes(videoRes.parts), concatUint8Arrays([init, seg]));
 
-    const audioRes = remuxStream({
-      audioInit: init,
-      audioChunks: [seg],
-      mode: 'audio_mp3'
-    });
+    const audioRes = await remuxToParts({ audioInit: init, audio: track([seg]), mode: 'audio_mp3' });
     assert.equal(audioRes.ext, 'm4a');
     assert.equal(audioRes.mimeType, 'audio/mp4');
   });
+
+  for (const [label, asBlob] of [['in-memory', false], ['disk-backed Blob', true]]) {
+    it(`remuxToParts merges split fMP4 tracks identically to mergeFmp4Tracks (${label} segments)`, async () => {
+      const ftyp = makeBox('ftyp', new Uint8Array([0x69, 0x73, 0x6f, 0x6d]));
+      const tkhd = makeBox('tkhd', new Uint8Array(20));
+      const vInit = concatUint8Arrays([ftyp, makeBox('moov', concatUint8Arrays([makeBox('mvhd', new Uint8Array(20)), makeBox('trak', tkhd)]))]);
+      const aInit = concatUint8Arrays([ftyp, makeBox('moov', concatUint8Arrays([makeBox('mvhd', new Uint8Array(20)), makeBox('trak', tkhd)]))]);
+      const traf = makeBox('traf', makeBox('tfhd', new Uint8Array(8)));
+      const frag = (n) => concatUint8Arrays([makeBox('moof', traf), makeBox('mdat', new Uint8Array([n, n, n]))]);
+      const vSegs = [frag(1), frag(2)];
+      const aSegs = [frag(3), frag(4)];
+
+      const res = await remuxToParts({
+        videoInit: vInit,
+        audioInit: aInit,
+        video: track(vSegs, asBlob),
+        audio: track(aSegs, asBlob)
+      });
+      if (asBlob) {
+        // mdat payloads must stay as Blob slices, never copied into the heap
+        assert.ok(res.parts.some((p) => p instanceof Blob));
+      }
+      const expected = mergeFmp4Tracks(concatUint8Arrays([vInit, ...vSegs]), concatUint8Arrays([aInit, ...aSegs]));
+      assert.equal(res.ext, 'mp4');
+      assert.deepEqual(await toBytes(res.parts), expected);
+    });
+  }
 });

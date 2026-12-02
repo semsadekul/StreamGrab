@@ -8,6 +8,36 @@ import { MSG } from '../shared/protocol.js';
 
 const workersByJob = new Map();
 const activeBlobUrls = new Set();
+/** blobUrl -> jobId, so the job's OPFS files can be deleted once the download is saved. */
+const blobJobs = new Map();
+// Must match the directory name used by SegmentStore in download_worker.js.
+const JOB_DIR_PREFIX = 'fvd_job_';
+
+async function removeJobDir(jobId) {
+  try {
+    const root = await navigator.storage.getDirectory();
+    await root.removeEntry(`${JOB_DIR_PREFIX}${jobId}`, { recursive: true });
+  } catch {
+    // Missing dir or still locked; the startup sweep catches leftovers
+  }
+}
+
+// No worker exists yet when this document loads, so every job dir is a leftover
+// from a crash, a closed browser, or a cancel that raced worker termination.
+async function sweepJobDirs() {
+  try {
+    const root = await navigator.storage.getDirectory();
+    for await (const name of root.keys()) {
+      if (name.startsWith(JOB_DIR_PREFIX)) {
+        await root.removeEntry(name, { recursive: true }).catch(() => {});
+      }
+    }
+  } catch {
+    // OPFS unavailable
+  }
+}
+
+sweepJobDirs();
 
 function sendToBackground(payload) {
   try {
@@ -67,6 +97,7 @@ function startJob(payload) {
     } else if (data.type === 'COMPLETE') {
       const blobUrl = URL.createObjectURL(data.blob);
       activeBlobUrls.add(blobUrl);
+      blobJobs.set(blobUrl, data.jobId);
       sendToBackground({
         type: MSG.OFFSCREEN_JOB_COMPLETE,
         payload: {
@@ -87,6 +118,7 @@ function startJob(payload) {
         }
       });
       cleanupWorker(jobId);
+      removeJobDir(jobId);
     }
   };
 
@@ -99,6 +131,7 @@ function startJob(payload) {
       }
     });
     cleanupWorker(jobId);
+    removeJobDir(jobId);
   };
 
   worker.postMessage({
@@ -122,7 +155,10 @@ function cancelJob(jobId) {
   } catch {
     // Ignore
   }
-  setTimeout(() => cleanupWorker(jobId), 150);
+  setTimeout(() => {
+    cleanupWorker(jobId);
+    removeJobDir(jobId);
+  }, 150);
 }
 
 function revokeBlobUrl(blobUrl) {
@@ -132,6 +168,11 @@ function revokeBlobUrl(blobUrl) {
     activeBlobUrls.delete(blobUrl);
   } catch {
     // Ignore
+  }
+  const jobId = blobJobs.get(blobUrl);
+  if (jobId) {
+    blobJobs.delete(blobUrl);
+    removeJobDir(jobId);
   }
 }
 
