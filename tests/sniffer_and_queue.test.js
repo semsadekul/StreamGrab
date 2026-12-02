@@ -171,6 +171,8 @@ describe('Media Sniffer', () => {
     assert.equal(gv?.quality, '1080p');
     assert.ok(!gv?.url?.includes('range='));
 
+    // SABR/UMP requests (no itag) are not downloadable files
+    assert.equal(classifyMediaResponse({ url: 'https://rr1---sn.googlevideo.com/videoplayback?id=abc&sabr=1&rn=3', statusCode: 200 }), null);
     assert.equal(classifyMediaResponse({ url: 'https://cdn.example.com/seg01.ts', statusCode: 200 }), null);
     assert.equal(classifyMediaResponse({ url: 'https://cdn.example.com/seg01.m4s', statusCode: 200 }), null);
     assert.equal(classifyMediaResponse({ url: 'https://cdn.example.com/fail.mp4', statusCode: 404 }), null);

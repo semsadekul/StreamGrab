@@ -264,6 +264,8 @@ export function classifyMediaResponse(details) {
     try {
       const parsed = new URL(url);
       const itag = Number.parseInt(parsed.searchParams.get('itag') || '0', 10) || 0;
+      // No itag = YouTube's SABR/UMP streaming: a multiplexed protocol, not a downloadable file.
+      if (!itag || parsed.searchParams.has('sabr')) return null;
       const clen = Number.parseInt(parsed.searchParams.get('clen') || '0', 10) || 0;
       const mimeParam = (parsed.searchParams.get('mime') || contentType || '').toLowerCase();
       const itagInfo = YOUTUBE_ITAG_LABELS[itag] || null;

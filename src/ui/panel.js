@@ -152,32 +152,33 @@ function buildPreviewElement(item, previewMode) {
 
   const box = document.createElement('div');
   box.className = 'media-preview';
+  const placeholder = () => {
+    box.replaceChildren();
+    box.textContent = item.isAudioOnly ? '♪' : '▶';
+  };
 
-  if (previewMode === 'video' && item.type === 'direct' && item.url && !item.isDrm) {
+  // Poster first: stream URLs (e.g. googlevideo) often can't play in a <video> tag.
+  if (item.thumbnail || item.poster) {
+    const img = document.createElement('img');
+    img.src = item.thumbnail || item.poster;
+    img.alt = '';
+    img.addEventListener('error', placeholder);
+    box.appendChild(img);
+    return box;
+  }
+
+  if (previewMode === 'video' && item.type === 'direct' && item.url && !item.isDrm && !item.isAudioOnly) {
     const video = document.createElement('video');
     video.src = item.url;
     video.muted = true;
     video.preload = 'metadata';
     video.playsInline = true;
-    video.addEventListener('error', () => {
-      box.textContent = (item.type || 'VIDEO').toUpperCase();
-    });
+    video.addEventListener('error', placeholder);
     box.appendChild(video);
     return box;
   }
 
-  if (item.thumbnail || item.poster) {
-    const img = document.createElement('img');
-    img.src = item.thumbnail || item.poster;
-    img.alt = item.title || 'Media preview';
-    img.addEventListener('error', () => {
-      box.textContent = (item.type || 'MEDIA').toUpperCase();
-    });
-    box.appendChild(img);
-    return box;
-  }
-
-  box.textContent = (item.type || 'MEDIA').toUpperCase();
+  placeholder();
   return box;
 }
 
@@ -281,7 +282,7 @@ function renderMediaList() {
 
   for (const item of sorted) {
     const card = document.createElement('article');
-    card.className = 'card';
+    card.className = 'card media-list-card';
 
     const top = document.createElement('div');
     top.className = 'media-top';
@@ -295,47 +296,24 @@ function renderMediaList() {
     const title = document.createElement('div');
     title.className = 'media-title';
     title.textContent = resolveDisplayTitle(item);
+    title.title = title.textContent;
 
+    // One quiet line: site · format · length · size
+    const isManifest = item.type === 'hls' || item.type === 'dash';
+    const metaParts = [
+      item.domain || getDomain(item.pageUrl || item.url) || 'unknown',
+      resolveStreamBadge(item),
+      item.duration ? formatDuration(item.duration) : '',
+      !isManifest && item.size >= 50 * 1024 ? formatBytes(item.size) : ''
+    ].filter(Boolean);
     const meta = document.createElement('div');
     meta.className = 'media-meta';
-
-    const domainSpan = document.createElement('span');
-    domainSpan.textContent = item.domain || getDomain(item.pageUrl || item.url) || 'unknown';
-    meta.appendChild(domainSpan);
-
-    const typeBadge = document.createElement('span');
-    typeBadge.className = 'badge badge-neutral';
-    typeBadge.textContent = resolveStreamBadge(item);
-    meta.appendChild(typeBadge);
-
-    if (Array.isArray(item.variants) && item.variants.length > 0) {
-      const qBadge = document.createElement('span');
-      qBadge.className = 'badge';
-      const topLabel = item.variants[0]?.quality || item.variants[0]?.resolution || item.variants[0]?.label;
-      qBadge.textContent = item.variants.length > 1
-        ? `${topLabel ? `${topLabel} · ` : ''}${item.variants.length} qualities`
-        : (topLabel || '1 quality');
-      meta.appendChild(qBadge);
-    }
-
-    if (item.duration) {
-      const dur = document.createElement('span');
-      dur.textContent = formatDuration(item.duration);
-      meta.appendChild(dur);
-    }
-
-    const isManifest = item.type === 'hls' || item.type === 'dash';
-    if (!isManifest && item.size && item.size >= 50 * 1024) {
-      const sz = document.createElement('span');
-      sz.textContent = formatBytes(item.size);
-      meta.appendChild(sz);
-    }
-
+    meta.textContent = metaParts.join(' · ');
     if (item.isDrm) {
       const drm = document.createElement('span');
       drm.className = 'badge badge-warning';
-      drm.textContent = 'DRM Protected';
-      drm.title = 'This stream may be DRM-protected and fail to decrypt.';
+      drm.textContent = 'DRM';
+      drm.title = 'DRM-protected: this stream cannot be saved.';
       meta.appendChild(drm);
     }
 
@@ -343,31 +321,38 @@ function renderMediaList() {
     top.appendChild(info);
     card.appendChild(top);
 
-    const controls = document.createElement('div');
-    controls.className = 'media-controls';
-    const qualitySelect = buildQualitySelect(item);
-    controls.appendChild(qualitySelect);
+    const variants = Array.isArray(item.variants) ? item.variants : [];
+    // A quality list only means something with real variants or a manifest to pick from.
+    const qualitySelect = variants.length > 0 || isManifest ? buildQualitySelect(item) : null;
     const subtitleSelect = buildSubtitleSelect(item);
-    if (subtitleSelect) controls.appendChild(subtitleSelect);
-    card.appendChild(controls);
 
     const actions = document.createElement('div');
     actions.className = 'media-actions';
+    if (qualitySelect) actions.appendChild(qualitySelect);
 
     const btnDownload = document.createElement('button');
     btnDownload.className = 'btn-primary btn-sm';
-    btnDownload.textContent = 'Download';
-    btnDownload.addEventListener('click', () => startDownload(item, qualitySelect.value, subtitleSelect?.value, 'video'));
+    btnDownload.textContent = '↓ Download';
+    btnDownload.addEventListener('click', () =>
+      startDownload(item, qualitySelect?.value || '', subtitleSelect?.value, 'video')
+    );
 
     const btnAudio = document.createElement('button');
-    btnAudio.className = 'btn-sm';
-    btnAudio.textContent = 'Audio';
-    btnAudio.title = 'Extract Audio (MP3)';
-    btnAudio.addEventListener('click', () => startDownload(item, qualitySelect.value, '', 'audio_mp3'));
+    btnAudio.className = 'btn-icon btn-outline';
+    btnAudio.textContent = '♪';
+    btnAudio.title = 'Audio only (MP3)';
+    btnAudio.setAttribute('aria-label', 'Download audio only (MP3)');
+    btnAudio.addEventListener('click', () => {
+      // Prefer a real audio track: video-only YouTube streams have no sound to extract.
+      const audioVariant = variants.find((v) => v.isAudioOnly || v.mode === 'audio_mp3');
+      startDownload(item, audioVariant?.id || qualitySelect?.value || '', '', 'audio_mp3');
+    });
 
     const btnDetails = document.createElement('button');
-    btnDetails.className = 'btn-sm';
-    btnDetails.textContent = 'Details';
+    btnDetails.className = 'btn-icon btn-outline';
+    btnDetails.textContent = 'ⓘ';
+    btnDetails.title = 'Details';
+    btnDetails.setAttribute('aria-label', 'Details');
     btnDetails.addEventListener('click', () => {
       const idParam = encodeURIComponent(item.id || item.url || '');
       const tabParam = state.tabId != null ? `&tabId=${encodeURIComponent(state.tabId)}` : '';
@@ -376,6 +361,7 @@ function renderMediaList() {
 
     actions.append(btnDownload, btnAudio, btnDetails);
     card.appendChild(actions);
+    if (subtitleSelect) card.appendChild(subtitleSelect);
 
     els.mediaList.appendChild(card);
   }
@@ -565,24 +551,24 @@ function bindEvents() {
   });
 
   els.btnToggleMode.addEventListener('click', async () => {
-    const isPopup = document.body.classList.contains('is-popup');
-    const nextMode = isPopup ? 'sidebar' : 'popup';
-    // sidePanel.open only works inside the click gesture, so call it before any await.
-    const opening =
-      isPopup && chrome?.sidePanel?.open && state.tabId != null
-        ? chrome.sidePanel.open({ tabId: state.tabId })
-        : null;
-    await sendBgMessage(ACTIONS.SET_UI_MODE, { uiMode: nextMode, tabId: state.tabId });
-    if (opening) {
-      try {
-        await opening;
-        window.close();
-        return;
-      } catch {
-        // Fallback toast if sidePanel.open is restricted
-      }
+    // Popup: open the side panel this once; the default view stays a Settings choice.
+    // Side panel: go back to the popup and make it the default, so the icon opens the popup again.
+    if (!document.body.classList.contains('is-popup')) {
+      await sendBgMessage(ACTIONS.SET_UI_MODE, { uiMode: 'popup' });
+      window.close();
+      return;
     }
-    showToast(`Default UI mode set to ${nextMode}`);
+    if (!chrome?.sidePanel?.open || state.tabId == null) {
+      showToast('Side panel not available');
+      return;
+    }
+    try {
+      // Must run inside the click gesture, before any await.
+      await chrome.sidePanel.open({ tabId: state.tabId });
+      window.close();
+    } catch {
+      showToast('Side panel not available');
+    }
   });
 
   els.btnSmartNaming.addEventListener('click', () => openExtensionPage('src/ui/smartnaming.html'));
