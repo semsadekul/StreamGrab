@@ -20,7 +20,6 @@ export const MSG = Object.freeze({
   UPDATE_SETTINGS: 'UPDATE_SETTINGS',
   GET_MEDIA_DETAILS: 'GET_MEDIA_DETAILS',
   PROBE_TAB: 'PROBE_TAB',
-  SET_UI_MODE: 'SET_UI_MODE',
   STATE_UPDATED: 'STATE_UPDATED',
 
   // Background <-> Offscreen
@@ -64,7 +63,6 @@ export const DEFAULT_SETTINGS = Object.freeze({
   audioLanguage: '',
   subtitleLanguage: '',
   theme: 'system',
-  uiMode: 'popup',
   sortOrder: 'smart',
   previewMode: 'video',
   historyEnabled: true,

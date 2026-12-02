@@ -565,10 +565,8 @@ function bindEvents() {
   });
 
   els.btnToggleMode.addEventListener('click', async () => {
-    // Popup: open the side panel this once; the default view stays a Settings choice.
-    // Side panel: go back to the popup and make it the default, so the icon opens the popup again.
+    // Popup: open the side panel for this tab. Side panel: close it (the icon always opens the popup).
     if (!document.body.classList.contains('is-popup')) {
-      await sendBgMessage(ACTIONS.SET_UI_MODE, { uiMode: 'popup' });
       window.close();
       return;
     }

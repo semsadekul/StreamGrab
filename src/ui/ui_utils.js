@@ -19,8 +19,7 @@ export const ACTIONS = {
   GET_SETTINGS: 'GET_SETTINGS',
   GET_HOST_STATUS: 'GET_HOST_STATUS',
   UPDATE_SETTINGS: 'UPDATE_SETTINGS',
-  GET_MEDIA_DETAILS: 'GET_MEDIA_DETAILS',
-  SET_UI_MODE: 'SET_UI_MODE'
+  GET_MEDIA_DETAILS: 'GET_MEDIA_DETAILS'
 };
 
 export const DEFAULT_UI_SETTINGS = {
@@ -30,7 +29,6 @@ export const DEFAULT_UI_SETTINGS = {
   audioLanguage: '',
   subtitleLanguage: '',
   theme: 'system',
-  uiMode: 'popup',
   sortOrder: 'smart',
   previewMode: 'video',
   historyEnabled: true,

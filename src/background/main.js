@@ -381,16 +381,10 @@ async function probeTabMeta(tabId) {
   }
 }
 
-async function applyUiMode(uiMode) {
-  if (!chrome.sidePanel?.setPanelBehavior) return;
-  try {
-    await chrome.sidePanel.setPanelBehavior({
-      openPanelOnActionClick: uiMode === 'sidebar'
-    });
-  } catch {
-    // Ignore if unsupported
-  }
-}
+// The toolbar icon always opens the popup; the side panel opens only from its ◫ button.
+// Runs on every service-worker start, which also undoes the "open on icon click"
+// behavior that older versions saved in Chrome.
+chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: false })?.catch(() => {});
 
 // --- Network Sniffing & Header Caching ---
 
@@ -489,9 +483,6 @@ chrome.downloads.onChanged.addListener((delta) => {
 // --- Install, Context Menu, and Commands ---
 
 chrome.runtime.onInstalled.addListener(async () => {
-  await settingsReady;
-  await applyUiMode(currentSettings.uiMode);
-
   if (chrome.contextMenus) {
     chrome.contextMenus.removeAll(() => {
       chrome.contextMenus.create({
@@ -526,12 +517,7 @@ if (chrome.contextMenus?.onClicked) {
 if (chrome.commands?.onCommand) {
   chrome.commands.onCommand.addListener(async (command) => {
     if (command !== 'prev-media' && command !== 'next-media') return;
-    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (activeTab?.id && currentSettings.uiMode === 'sidebar' && chrome.sidePanel?.open) {
-      chrome.sidePanel.open({ tabId: activeTab.id }).catch(() => {});
-    } else if (chrome.action?.openPopup) {
-      chrome.action.openPopup().catch(() => {});
-    }
+    chrome.action?.openPopup?.().catch(() => {});
   });
 }
 
@@ -717,19 +703,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           ...(payload.settings || payload)
         };
         await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: currentSettings });
-        await applyUiMode(currentSettings.uiMode);
         broadcastStateUpdate({ settings: currentSettings });
-        return { ok: true, settings: currentSettings };
-      }
-
-      case MSG.SET_UI_MODE: {
-        const uiMode = payload.uiMode === 'sidebar' ? 'sidebar' : 'popup';
-        currentSettings = { ...currentSettings, uiMode };
-        await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: currentSettings });
-        await applyUiMode(uiMode);
-        if (uiMode === 'sidebar' && typeof payload.tabId === 'number' && chrome.sidePanel?.open) {
-          chrome.sidePanel.open({ tabId: payload.tabId }).catch(() => {});
-        }
         return { ok: true, settings: currentSettings };
       }
 

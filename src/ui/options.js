@@ -16,7 +16,6 @@ const fields = {
   audioLanguage: document.getElementById('opt-audioLanguage'),
   subtitleLanguage: document.getElementById('opt-subtitleLanguage'),
   theme: document.getElementById('opt-theme'),
-  uiMode: document.getElementById('opt-uiMode'),
   sortOrder: document.getElementById('opt-sortOrder'),
   previewMode: document.getElementById('opt-previewMode'),
   historyEnabled: document.getElementById('opt-historyEnabled'),
@@ -47,7 +46,6 @@ function populateForm(settings) {
   fields.audioLanguage.value = s.audioLanguage || '';
   fields.subtitleLanguage.value = s.subtitleLanguage || '';
   fields.theme.value = s.theme;
-  fields.uiMode.value = s.uiMode;
   fields.sortOrder.value = s.sortOrder;
   fields.previewMode.value = s.previewMode;
   fields.historyEnabled.checked = Boolean(s.historyEnabled);
@@ -69,7 +67,6 @@ function readForm() {
     audioLanguage: fields.audioLanguage.value.trim(),
     subtitleLanguage: fields.subtitleLanguage.value.trim(),
     theme: fields.theme.value,
-    uiMode: fields.uiMode.value,
     sortOrder: fields.sortOrder.value,
     previewMode: fields.previewMode.value,
     historyEnabled: fields.historyEnabled.checked,
