@@ -47,8 +47,16 @@ const els = {
   mediaList: document.getElementById('media-list'),
   downloadsSummary: document.getElementById('downloads-summary'),
   btnClearCompleted: document.getElementById('btn-clear-completed'),
-  downloadsList: document.getElementById('downloads-list')
+  downloadsList: document.getElementById('downloads-list'),
+  // Popup-only (null in the side panel)
+  heroSite: document.getElementById('hero-site'),
+  heroTitle: document.getElementById('hero-title'),
+  heroSub: document.getElementById('hero-sub'),
+  engineDot: document.getElementById('engine-dot'),
+  engineText: document.getElementById('engine-text')
 };
+
+let totalDownloaded = 0;
 
 let refreshTimer = null;
 
@@ -77,7 +85,7 @@ async function fetchState() {
     if (res.settings && versionAtRequest === settingsVersion) {
       state.settings = { ...DEFAULT_UI_SETTINGS, ...res.settings };
       applyTheme(state.settings.theme);
-      els.mediaSort.value = state.settings.sortOrder || 'smart';
+      if (els.mediaSort) els.mediaSort.value = state.settings.sortOrder || 'smart';
     }
   }
   renderAll();
@@ -85,7 +93,13 @@ async function fetchState() {
 
 function renderAll() {
   const mediaCount = state.media.length;
-  els.headerMediaCount.textContent = String(mediaCount);
+  if (els.headerMediaCount) els.headerMediaCount.textContent = String(mediaCount);
+  if (els.heroTitle) {
+    els.heroTitle.textContent =
+      mediaCount === 0 ? 'No videos yet' : `${mediaCount} ${mediaCount === 1 ? 'video' : 'videos'} found`;
+    els.heroSub.textContent =
+      mediaCount === 0 ? 'Play a video on this page to detect it' : `Total downloaded: ${totalDownloaded}`;
+  }
   els.tabMediaCount.textContent = String(mediaCount);
 
   const activeDownloads = state.downloads.filter((d) =>
@@ -514,12 +528,12 @@ function bindEvents() {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
 
-  els.mediaSearch.addEventListener('input', (e) => {
+  els.mediaSearch?.addEventListener('input', (e) => {
     state.searchQuery = e.target.value || '';
     renderMediaList();
   });
 
-  els.mediaSort.addEventListener('change', async (e) => {
+  els.mediaSort?.addEventListener('change', async (e) => {
     const sortOrder = e.target.value;
     state.settings.sortOrder = sortOrder;
     settingsVersion++;
@@ -540,7 +554,7 @@ function bindEvents() {
     showToast('Cleared completed downloads');
   });
 
-  els.btnTheme.addEventListener('click', async () => {
+  els.btnTheme?.addEventListener('click', async () => {
     const order = ['system', 'light', 'dark'];
     const next = order[(order.indexOf(state.settings.theme) + 1) % order.length];
     state.settings.theme = next;
@@ -571,7 +585,7 @@ function bindEvents() {
     }
   });
 
-  els.btnSmartNaming.addEventListener('click', () => openExtensionPage('src/ui/smartnaming.html'));
+  els.btnSmartNaming?.addEventListener('click', () => openExtensionPage('src/ui/smartnaming.html'));
   els.btnHistory.addEventListener('click', () => openExtensionPage('src/ui/history.html'));
   els.btnOptions.addEventListener('click', () => openExtensionPage('src/ui/options.html'));
 
@@ -584,8 +598,29 @@ function bindEvents() {
   }
 }
 
+/** Popup header/footer facts that don't change while it is open. */
+async function loadPopupSummary() {
+  if (!els.heroSite) return;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    els.heroSite.textContent = new URL(tab.url).hostname.replace(/^www\./, '') || 'This page';
+  } catch {
+    // Keep "This page" for chrome:// and other unreadable URLs
+  }
+  const [hostRes, historyRes] = await Promise.all([
+    sendBgMessage(ACTIONS.GET_HOST_STATUS),
+    sendBgMessage(ACTIONS.GET_HISTORY)
+  ]);
+  const engine = hostRes?.host;
+  els.engineDot.classList.toggle('on', Boolean(engine));
+  els.engineText.textContent = engine ? `Local engine v${engine.version}` : 'Browser engine';
+  totalDownloaded = Array.isArray(historyRes?.history) ? historyRes.history.length : 0;
+  renderAll();
+}
+
 async function init() {
   bindEvents();
+  loadPopupSummary();
   await fetchState();
   refreshTimer = setInterval(fetchState, 1200);
   window.addEventListener('unload', () => clearInterval(refreshTimer));

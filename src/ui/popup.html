@@ -11,21 +11,23 @@
     <div class="brand">
       <div class="brand-icon" aria-hidden="true">↓</div>
       <span class="brand-title">StreamGrab</span>
-      <span class="badge badge-free">Free</span>
-      <span id="header-media-count" class="badge" title="Detected media on active tab">0</span>
     </div>
     <div class="header-actions">
       <button id="btn-toggle-mode" class="btn-icon" title="Open in side panel" aria-label="Open in side panel">◫</button>
-      <button id="btn-theme" class="btn-icon" title="Cycle theme (System / Light / Dark)" aria-label="Cycle theme">◐</button>
-      <button id="btn-smartnaming" class="btn-icon" title="Smart Naming Rules" aria-label="Smart Naming">✎</button>
       <button id="btn-history" class="btn-icon" title="Download History" aria-label="Download History">◷</button>
       <button id="btn-options" class="btn-icon" title="Settings" aria-label="Settings">⚙</button>
     </div>
   </header>
 
-  <nav class="tabs" role="tablist">
+  <section class="hero" aria-live="polite">
+    <div id="hero-site" class="hero-site">This page</div>
+    <div id="hero-title" class="hero-title">No videos yet</div>
+    <div id="hero-sub" class="hero-sub">Play a video on this page to detect it</div>
+  </section>
+
+  <nav class="tabs segmented" role="tablist">
     <button id="tab-btn-media" class="tab-btn active" role="tab" aria-selected="true" data-tab="media">
-      Detected Media <span id="tab-media-count" class="badge">0</span>
+      Media <span id="tab-media-count" class="badge">0</span>
     </button>
     <button id="tab-btn-downloads" class="tab-btn" role="tab" aria-selected="false" data-tab="downloads">
       Downloads <span id="tab-downloads-count" class="badge badge-neutral">0</span>
@@ -33,15 +35,6 @@
   </nav>
 
   <section id="panel-media" class="tab-panel active" role="tabpanel">
-    <div class="toolbar">
-      <input id="media-search" class="search-input" type="search" placeholder="Filter by title, domain, format..." />
-      <select id="media-sort" aria-label="Sort media">
-        <option value="smart">Smart</option>
-        <option value="newest">Newest</option>
-        <option value="oldest">Oldest</option>
-      </select>
-      <button id="btn-clear-tab" class="btn-sm" title="Clear detected media for this tab">Clear tab</button>
-    </div>
     <div id="media-list" class="panel-body"></div>
   </section>
 
@@ -52,6 +45,14 @@
     </div>
     <div id="downloads-list" class="panel-body"></div>
   </section>
+
+  <footer class="app-footer">
+    <span class="engine-status" title="Which engine handles downloads">
+      <span id="engine-dot" class="status-dot" aria-hidden="true"></span>
+      <span id="engine-text">Checking engine…</span>
+    </span>
+    <button id="btn-clear-tab" class="btn-ghost btn-sm" title="Clear detected media for this tab">Clear list</button>
+  </footer>
 
   <script type="module" src="panel.js"></script>
 </body>
