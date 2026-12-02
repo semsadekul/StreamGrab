@@ -562,7 +562,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // YouTube page -> Background: a copy of the player's SABR request (content/yt_sabr_relay.js)
   if (type === MSG.SABR_CAPTURE) {
     const tabId = sender.tab?.id;
-    if (typeof tabId === 'number') rememberSabrSession(tabId, parseSabrCapture(payload.url, payload.body));
+    const session = typeof tabId === 'number' ? parseSabrCapture(payload.url, payload.body) : null;
+    rememberSabrSession(tabId, session);
+    sendResponse({ ok: Boolean(session) });
     return false;
   }
 

@@ -16,5 +16,6 @@ window.addEventListener('message', (event) => {
   }
   chrome.runtime
     .sendMessage({ type: 'SABR_CAPTURE', payload: { url: data.url, body: btoa(binary) } })
+    .then((res) => console.debug('[StreamGrab] SABR stream picked up:', res?.ok ? 'usable' : 'no token in request'))
     .catch(() => {});
 });

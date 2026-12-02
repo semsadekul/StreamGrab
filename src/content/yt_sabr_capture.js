@@ -10,15 +10,29 @@
   const MIN_GAP_MS = 4000; // tokens are long-lived; one copy every few seconds is plenty
   let lastSent = 0;
 
+  let loggedType = false;
+
+  function send(url, bytes) {
+    if (!bytes?.length) return;
+    window.postMessage({ source: 'streamgrab-sabr', url, body: bytes }, location.origin);
+  }
+
+  /** body: ArrayBuffer, typed array, Blob, or a Request to read it from. */
   function report(url, body) {
     try {
       if (!SABR_URL.test(url) || !body || Date.now() - lastSent < MIN_GAP_MS) return;
-      let bytes = null;
-      if (body instanceof ArrayBuffer) bytes = new Uint8Array(body.slice(0));
-      else if (ArrayBuffer.isView(body)) bytes = new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
-      if (!bytes || bytes.length === 0) return;
       lastSent = Date.now();
-      window.postMessage({ source: 'streamgrab-sabr', url, body: bytes }, location.origin);
+      if (body instanceof ArrayBuffer) return send(url, new Uint8Array(body.slice(0)));
+      if (ArrayBuffer.isView(body)) {
+        return send(url, new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength)));
+      }
+      // Request/Blob: read a copy, so the player's own body stays unread.
+      if (body instanceof Request) return void body.clone().arrayBuffer().then((b) => send(url, new Uint8Array(b)), () => {});
+      if (body instanceof Blob) return void body.arrayBuffer().then((b) => send(url, new Uint8Array(b)), () => {});
+      if (!loggedType) {
+        loggedType = true;
+        console.debug('[StreamGrab] unsupported SABR body type', Object.prototype.toString.call(body));
+      }
     } catch {
       // Never break the player
     }
@@ -26,8 +40,11 @@
 
   const origFetch = window.fetch;
   window.fetch = function (input, init) {
-    const url = typeof input === 'string' ? input : input?.url || String(input);
-    if ((init?.method || input?.method || 'GET').toUpperCase() === 'POST') report(url, init?.body);
+    const isRequest = input instanceof Request;
+    const url = isRequest ? input.url : String(input);
+    if ((init?.method || (isRequest && input.method) || 'GET').toUpperCase() === 'POST') {
+      report(url, init?.body ?? (isRequest ? input : null));
+    }
     return origFetch.apply(this, arguments);
   };
 
