@@ -17,8 +17,17 @@ const state = {
   downloads: [],
   settings: { ...DEFAULT_UI_SETTINGS },
   searchQuery: '',
-  activeTab: 'media'
+  activeTab: 'media',
+  /** mediaId -> chosen quality, so a re-render keeps the user's pick */
+  selectedVariant: {}
 };
+
+// Poll results only rebuild lists when their data changed: rebuilding on every tick
+// reset quality picks and swallowed clicks that landed mid-rebuild.
+let lastMediaKey = '';
+let lastDownloadsKey = '';
+// Bumped on local settings writes so an in-flight poll can't revert them (e.g. theme).
+let settingsVersion = 0;
 
 const els = {
   headerMediaCount: document.getElementById('header-media-count'),
@@ -59,12 +68,13 @@ async function fetchState() {
   if (state.tabId == null) {
     state.tabId = await getActiveTabId();
   }
+  const versionAtRequest = settingsVersion;
   const res = await sendBgMessage(ACTIONS.GET_STATE, { tabId: state.tabId });
   if (res && res.ok !== false) {
     if (res.tabId != null) state.tabId = res.tabId;
     if (Array.isArray(res.media)) state.media = res.media;
     if (Array.isArray(res.downloads)) state.downloads = res.downloads;
-    if (res.settings) {
+    if (res.settings && versionAtRequest === settingsVersion) {
       state.settings = { ...DEFAULT_UI_SETTINGS, ...res.settings };
       applyTheme(state.settings.theme);
       els.mediaSort.value = state.settings.sortOrder || 'smart';
@@ -85,8 +95,20 @@ function renderAll() {
   els.downloadsSummary.textContent =
     activeDownloads === 1 ? '1 active download' : `${activeDownloads} active downloads`;
 
-  renderMediaList();
-  renderDownloadsList();
+  const mediaKey = JSON.stringify(
+    [state.media, state.searchQuery, state.settings.sortOrder, state.settings.previewMode],
+    (key, value) => (key === 'headers' ? undefined : value) // cookies churn without visible change
+  );
+  const pickingQuality = document.activeElement?.tagName === 'SELECT' && els.mediaList.contains(document.activeElement);
+  if (mediaKey !== lastMediaKey && !pickingQuality) {
+    lastMediaKey = mediaKey;
+    renderMediaList();
+  }
+  const downloadsKey = JSON.stringify(state.downloads);
+  if (downloadsKey !== lastDownloadsKey) {
+    lastDownloadsKey = downloadsKey;
+    renderDownloadsList();
+  }
 }
 
 function sortMediaItems(items, sortOrder) {
@@ -207,6 +229,11 @@ function buildQualitySelect(item) {
     opt.textContent = parts.join(' · ');
     select.appendChild(opt);
   }
+  const picked = state.selectedVariant[item.id];
+  if (picked && [...select.options].some((o) => o.value === picked)) select.value = picked;
+  select.addEventListener('change', () => {
+    state.selectedVariant[item.id] = select.value;
+  });
   return select;
 }
 
@@ -509,6 +536,7 @@ function bindEvents() {
   els.mediaSort.addEventListener('change', async (e) => {
     const sortOrder = e.target.value;
     state.settings.sortOrder = sortOrder;
+    settingsVersion++;
     renderMediaList();
     await sendBgMessage(ACTIONS.UPDATE_SETTINGS, { settings: { sortOrder } });
   });
@@ -530,6 +558,7 @@ function bindEvents() {
     const order = ['system', 'light', 'dark'];
     const next = order[(order.indexOf(state.settings.theme) + 1) % order.length];
     state.settings.theme = next;
+    settingsVersion++;
     applyTheme(next);
     await sendBgMessage(ACTIONS.UPDATE_SETTINGS, { settings: { theme: next } });
     showToast(`Theme: ${next}`);
@@ -538,10 +567,15 @@ function bindEvents() {
   els.btnToggleMode.addEventListener('click', async () => {
     const isPopup = document.body.classList.contains('is-popup');
     const nextMode = isPopup ? 'sidebar' : 'popup';
+    // sidePanel.open only works inside the click gesture, so call it before any await.
+    const opening =
+      isPopup && chrome?.sidePanel?.open && state.tabId != null
+        ? chrome.sidePanel.open({ tabId: state.tabId })
+        : null;
     await sendBgMessage(ACTIONS.SET_UI_MODE, { uiMode: nextMode, tabId: state.tabId });
-    if (isPopup && chrome?.sidePanel?.open && state.tabId != null) {
+    if (opening) {
       try {
-        await chrome.sidePanel.open({ tabId: state.tabId });
+        await opening;
         window.close();
         return;
       } catch {

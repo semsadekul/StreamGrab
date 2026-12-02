@@ -23,6 +23,8 @@ import { parseMpd } from '../worker/mpd_parser.js';
 
 let currentSettings = { ...DEFAULT_SETTINGS };
 const probedTabs = new Set();
+// Tabs the user cleared: skip auto-probing until they navigate, or the media comes right back.
+const clearedTabs = new Set();
 const parsedManifests = new Set();
 const tabUrls = new Map();
 
@@ -443,6 +445,7 @@ chrome.webNavigation.onCommitted.addListener((details) => {
   tabUrls.set(details.tabId, details.url);
   clearTabMedia(details.tabId);
   probedTabs.delete(details.tabId);
+  clearedTabs.delete(details.tabId);
   updateBadge(details.tabId);
   pruneExpiredHeaders();
 });
@@ -455,6 +458,7 @@ if (chrome.webNavigation.onHistoryStateUpdated) {
       tabUrls.set(details.tabId, details.url);
       clearTabMedia(details.tabId);
       probedTabs.delete(details.tabId);
+      clearedTabs.delete(details.tabId);
       updateBadge(details.tabId);
       setTimeout(() => probeTabMeta(details.tabId), 600);
     }
@@ -464,6 +468,7 @@ if (chrome.webNavigation.onHistoryStateUpdated) {
 chrome.tabs.onRemoved.addListener((tabId) => {
   clearTabMedia(tabId);
   probedTabs.delete(tabId);
+  clearedTabs.delete(tabId);
   tabUrls.delete(tabId);
 });
 
@@ -562,7 +567,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
           tabId = active?.id ?? -1;
         }
-        if (tabId >= 0) {
+        if (tabId >= 0 && !clearedTabs.has(tabId)) {
           const existingMedia = getTabMedia(tabId, currentSettings.sortOrder);
           let shouldProbe = !probedTabs.has(tabId) || existingMedia.length === 0;
           if (!shouldProbe) {
@@ -671,6 +676,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (tabId >= 0) {
           clearTabMedia(tabId);
           probedTabs.delete(tabId);
+          clearedTabs.add(tabId);
           await updateBadge(tabId);
         }
         return { ok: true, media: [] };
