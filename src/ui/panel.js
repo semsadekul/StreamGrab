@@ -72,23 +72,41 @@ async function getActiveTabId() {
   return null;
 }
 
+let fetchInFlight = false;
+let fetchQueued = false;
+
 async function fetchState() {
-  if (state.tabId == null) {
-    state.tabId = await getActiveTabId();
+  // Progress broadcasts and the poll can overlap while the worker is busy;
+  // queue one follow-up instead of stacking slow GET_STATE requests.
+  if (fetchInFlight) {
+    fetchQueued = true;
+    return;
   }
-  const versionAtRequest = settingsVersion;
-  const res = await sendBgMessage(ACTIONS.GET_STATE, { tabId: state.tabId });
-  if (res && res.ok !== false) {
-    if (res.tabId != null) state.tabId = res.tabId;
-    if (Array.isArray(res.media)) state.media = res.media;
-    if (Array.isArray(res.downloads)) state.downloads = res.downloads;
-    if (res.settings && versionAtRequest === settingsVersion) {
-      state.settings = { ...DEFAULT_UI_SETTINGS, ...res.settings };
-      applyTheme(state.settings.theme);
-      if (els.mediaSort) els.mediaSort.value = state.settings.sortOrder || 'smart';
+  fetchInFlight = true;
+  try {
+    if (state.tabId == null) {
+      state.tabId = await getActiveTabId();
+    }
+    const versionAtRequest = settingsVersion;
+    const res = await sendBgMessage(ACTIONS.GET_STATE, { tabId: state.tabId });
+    if (res && res.ok !== false) {
+      if (res.tabId != null) state.tabId = res.tabId;
+      if (Array.isArray(res.media)) state.media = res.media;
+      if (Array.isArray(res.downloads)) state.downloads = res.downloads;
+      if (res.settings && versionAtRequest === settingsVersion) {
+        state.settings = { ...DEFAULT_UI_SETTINGS, ...res.settings };
+        applyTheme(state.settings.theme);
+        if (els.mediaSort) els.mediaSort.value = state.settings.sortOrder || 'smart';
+      }
+    }
+    renderAll();
+  } finally {
+    fetchInFlight = false;
+    if (fetchQueued) {
+      fetchQueued = false;
+      fetchState();
     }
   }
-  renderAll();
 }
 
 function renderAll() {
@@ -327,7 +345,7 @@ function renderMediaList() {
       const drm = document.createElement('span');
       drm.className = 'badge badge-warning';
       drm.textContent = 'DRM';
-      drm.title = 'DRM-protected: this stream cannot be saved.';
+      drm.title = 'DRM-protected: this stream cannot be saved. Use the service\u2019s own app for offline downloads.';
       meta.appendChild(drm);
     }
 

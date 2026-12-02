@@ -176,6 +176,7 @@ export class DownloadQueue {
   }
 
   async _startJob(job) {
+    const settings = this.getSettings() || {};
     const useOffscreen =
       job.mediaType === MEDIA_TYPE.HLS ||
       job.mediaType === MEDIA_TYPE.DASH ||
@@ -221,7 +222,10 @@ export class DownloadQueue {
           mode: job.mode,
           headers: job.headers,
           filename: job.filename,
-          sabr: job.sabr
+          sabr: job.sabr,
+          connections: settings.streamConnections,
+          retries: settings.streamRetries,
+          timeoutMs: Math.round((settings.streamTimeoutSec || 45) * 1000)
         }
       });
     } catch (err) {
@@ -264,7 +268,9 @@ export class DownloadQueue {
         headers: job.headers,
         outputDir: settings.hostOutputDir || '',
         relPath: job.fullPath,
-        connections: settings.hostConnections
+        connections: settings.hostConnections,
+        retries: settings.streamRetries,
+        timeout: settings.streamTimeoutSec
       }
     });
     if (!sent) await this._failJob(job, 'Local engine disconnected');

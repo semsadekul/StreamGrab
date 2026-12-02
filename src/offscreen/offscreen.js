@@ -60,7 +60,20 @@ function cleanupWorker(jobId) {
 }
 
 function startJob(payload) {
-  const { jobId, type, url, audioUrl, mode, headers, filename, preferredQuality, sabr } = payload || {};
+  const {
+    jobId,
+    type,
+    url,
+    audioUrl,
+    mode,
+    headers,
+    filename,
+    preferredQuality,
+    sabr,
+    connections,
+    retries,
+    timeoutMs
+  } = payload || {};
   if (!jobId || !url) {
     sendToBackground({
       type: MSG.OFFSCREEN_JOB_ERROR,
@@ -144,7 +157,10 @@ function startJob(payload) {
     headers: headers || {},
     filename: filename || '',
     preferredQuality: preferredQuality || 'highest',
-    sabr: sabr || null
+    sabr: sabr || null,
+    connections,
+    retries,
+    timeoutMs
   });
 }
 

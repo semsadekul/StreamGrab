@@ -23,7 +23,10 @@ const fields = {
   notificationsEnabled: document.getElementById('opt-notificationsEnabled'),
   engine: document.getElementById('opt-engine'),
   hostOutputDir: document.getElementById('opt-hostOutputDir'),
-  hostConnections: document.getElementById('opt-hostConnections')
+  hostConnections: document.getElementById('opt-hostConnections'),
+  streamConnections: document.getElementById('opt-streamConnections'),
+  streamRetries: document.getElementById('opt-streamRetries'),
+  streamTimeoutSec: document.getElementById('opt-streamTimeoutSec')
 };
 
 async function showHostStatus() {
@@ -54,12 +57,20 @@ function populateForm(settings) {
   fields.engine.value = s.engine;
   fields.hostOutputDir.value = s.hostOutputDir || '';
   fields.hostConnections.value = String(s.hostConnections);
+  fields.streamConnections.value = String(s.streamConnections);
+  fields.streamRetries.value = String(s.streamRetries);
+  fields.streamTimeoutSec.value = String(s.streamTimeoutSec);
   applyTheme(s.theme);
 }
 
 function readForm() {
-  const maxConcurrent = Math.min(10, Math.max(1, Number(fields.maxConcurrent.value) || 6));
-  const retention = Math.min(365, Math.max(1, Number(fields.historyRetentionDays.value) || 30));
+  const clamp = (value, min, max, fallback) => {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(n)));
+  };
+  const maxConcurrent = clamp(fields.maxConcurrent.value, 1, 10, 6);
+  const retention = clamp(fields.historyRetentionDays.value, 1, 365, 30);
   return {
     maxConcurrent,
     preferredQuality: fields.preferredQuality.value,
@@ -74,7 +85,10 @@ function readForm() {
     notificationsEnabled: fields.notificationsEnabled.checked,
     engine: fields.engine.value,
     hostOutputDir: fields.hostOutputDir.value.trim(),
-    hostConnections: Math.min(16, Math.max(1, Number(fields.hostConnections.value) || 8))
+    hostConnections: clamp(fields.hostConnections.value, 1, 16, 8),
+    streamConnections: clamp(fields.streamConnections.value, 1, 8, 4),
+    streamRetries: clamp(fields.streamRetries.value, 0, 10, 4),
+    streamTimeoutSec: clamp(fields.streamTimeoutSec.value, 5, 180, 45)
   };
 }
 

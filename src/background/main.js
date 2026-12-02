@@ -158,7 +158,11 @@ async function fetchAndParseManifest(tabId, url, mediaType) {
             url: s.uri
           }));
 
-        enrichMediaItem(tabId, url, { variants, subtitles });
+        enrichMediaItem(tabId, url, {
+          variants,
+          subtitles,
+          ...(parsed.isDrm ? { isDrm: true, drmSystems: parsed.drmSystems || [] } : {})
+        });
         broadcastStateUpdate({ tabId });
       }
       return;
@@ -201,7 +205,8 @@ async function fetchAndParseManifest(tabId, url, mediaType) {
       enrichMediaItem(tabId, url, {
         variants,
         subtitles,
-        duration: parsed.duration || 0
+        duration: parsed.duration || 0,
+        ...(parsed.isDrm ? { isDrm: true, drmSystems: parsed.drmSystems || [] } : {})
       });
       broadcastStateUpdate({ tabId });
     }
@@ -387,27 +392,49 @@ async function extractYouTubePlayerData(tabId, tabUrl) {
   }
 }
 
-async function probeTabMeta(tabId) {
+const probeInFlight = new Map();
+const lastProbeAt = new Map();
+// Re-probing a tab scripts into the page; allow a fresh look after navigation or
+// once in a while for players (YouTube) whose formats appear after the first probe.
+const PROBE_COOLDOWN_MS = 5_000;
+
+async function probeTabMeta(tabId, { force = false } = {}) {
   if (typeof tabId !== 'number' || tabId < 0) return null;
-  try {
-    const tab = await chrome.tabs.get(tabId);
-    if (!tab?.url || !/^https?:\/\//i.test(tab.url)) return null;
+  // Several triggers (popup state, first media response, SPA navigation) can fire at once.
+  // Share one probe per tab so the page is not scripted repeatedly in parallel.
+  if (probeInFlight.has(tabId)) return probeInFlight.get(tabId);
+  if (!force && Date.now() - (lastProbeAt.get(tabId) || 0) < PROBE_COOLDOWN_MS) return null;
+  lastProbeAt.set(tabId, Date.now());
 
-    const results = await chrome.scripting.executeScript({
-      target: { tabId },
-      files: ['src/content/page_meta.js']
-    });
-    const meta = results?.[0]?.result;
-    if (meta) {
-      updateTabPageMeta(tabId, meta);
-      await updateBadge(tabId);
-      broadcastStateUpdate({ tabId });
+  const task = (async () => {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (!tab?.url || !/^https?:\/\//i.test(tab.url)) return null;
+      tabUrls.set(tabId, tab.url);
+
+      const results = await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['src/content/page_meta.js']
+      });
+      const meta = results?.[0]?.result;
+      if (meta) {
+        updateTabPageMeta(tabId, meta);
+        await updateBadge(tabId);
+        broadcastStateUpdate({ tabId });
+      }
+
+      await extractYouTubePlayerData(tabId, tab.url);
+      return meta || null;
+    } catch {
+      return null;
     }
+  })();
 
-    await extractYouTubePlayerData(tabId, tab.url);
-    return meta || null;
-  } catch {
-    return null;
+  probeInFlight.set(tabId, task);
+  try {
+    return await task;
+  } finally {
+    probeInFlight.delete(tabId);
   }
 }
 
@@ -469,6 +496,7 @@ chrome.webNavigation.onCommitted.addListener((details) => {
   tabUrls.set(details.tabId, details.url);
   clearTabMedia(details.tabId);
   probedTabs.delete(details.tabId);
+  lastProbeAt.delete(details.tabId);
   clearedTabs.delete(details.tabId);
   updateBadge(details.tabId);
   pruneExpiredHeaders();
@@ -482,6 +510,7 @@ if (chrome.webNavigation.onHistoryStateUpdated) {
       tabUrls.set(details.tabId, details.url);
       clearTabMedia(details.tabId);
       probedTabs.delete(details.tabId);
+      lastProbeAt.delete(details.tabId);
       clearedTabs.delete(details.tabId);
       updateBadge(details.tabId);
       setTimeout(() => probeTabMeta(details.tabId), 600);
@@ -493,6 +522,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   clearTabMedia(tabId);
   forgetSabrSessions(tabId);
   probedTabs.delete(tabId);
+  lastProbeAt.delete(tabId);
   clearedTabs.delete(tabId);
   tabUrls.delete(tabId);
 });
@@ -595,20 +625,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         if (tabId >= 0 && !clearedTabs.has(tabId)) {
           const existingMedia = getTabMedia(tabId, currentSettings.sortOrder);
+          // GET_STATE is a state read. Probe only on first access, when nothing has
+          // been detected yet, or for YouTube (formats appear after initial load) —
+          // and never await the probe, so the popup always gets an immediate answer.
           let shouldProbe = !probedTabs.has(tabId) || existingMedia.length === 0;
-          if (!shouldProbe) {
-            try {
-              const tab = await chrome.tabs.get(tabId);
-              if (tab?.url && /youtube\.com/i.test(tab.url)) {
-                shouldProbe = true;
-              }
-            } catch {
-              // Ignore
-            }
+          if (!shouldProbe && /youtube\.com/i.test(tabUrls.get(tabId) || '')) {
+            shouldProbe = true;
           }
           if (shouldProbe) {
             probedTabs.add(tabId);
-            await probeTabMeta(tabId);
+            probeTabMeta(tabId).catch(() => {});
           }
         }
         return {
@@ -626,7 +652,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
           tabId = active?.id ?? -1;
         }
-        const meta = await probeTabMeta(tabId);
+        const meta = await probeTabMeta(tabId, { force: true });
         return {
           ok: true,
           tabId,

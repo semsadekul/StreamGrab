@@ -59,6 +59,28 @@ export function parseAttributes(attrStr) {
   return attrs;
 }
 
+const DRM_KEYFORMATS = new Map([
+  ['urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed', 'Widevine'],
+  ['com.widevine.alpha', 'Widevine'],
+  ['urn:uuid:9a04f079-9840-4286-ab92-e4be65d8f9e3', 'PlayReady'],
+  ['com.microsoft.playready', 'PlayReady'],
+  ['urn:uuid:94ce86fb-07ff-4f43-adb8-93d2fa968ca2', 'FairPlay'],
+  ['com.apple.streamingkeydelivery', 'FairPlay'],
+  ['urn:uuid:e2719d58-a985-b3c9-781a-b030af78d30e', 'ClearKey'],
+  ['org.w3.clearkey', 'ClearKey']
+]);
+
+/**
+ * Maps an HLS KEYFORMAT to a DRM system name.
+ * The default "identity" format means the key is served directly in the playlist
+ * (plain AES-128), which is not DRM.
+ */
+export function drmSystemForKeyFormat(keyFormat) {
+  const normalized = String(keyFormat || 'identity').trim().toLowerCase();
+  if (normalized === '' || normalized === 'identity') return '';
+  return DRM_KEYFORMATS.get(normalized) || 'DRM';
+}
+
 function parseByteRange(raw, prevEndOffset = 0) {
   if (!raw) return null;
   const parts = raw.split('@');
@@ -104,9 +126,18 @@ function parseMasterPlaylist(lines, baseUrl) {
   const variants = [];
   const audioTracks = [];
   const subtitleTracks = [];
+  const drmSystems = new Set();
   let pendingStreamInf = null;
 
   for (const line of lines) {
+    if (line.startsWith('#EXT-X-SESSION-KEY:')) {
+      const attrs = parseAttributes(line.slice('#EXT-X-SESSION-KEY:'.length));
+      const method = (attrs.METHOD || 'NONE').toUpperCase();
+      const system = drmSystemForKeyFormat(attrs.KEYFORMAT);
+      if (method !== 'NONE' && system) drmSystems.add(system);
+      continue;
+    }
+
     if (line.startsWith('#EXT-X-MEDIA:')) {
       const attrs = parseAttributes(line.slice('#EXT-X-MEDIA:'.length));
       const mediaType = (attrs.TYPE || '').toUpperCase();
@@ -166,7 +197,9 @@ function parseMasterPlaylist(lines, baseUrl) {
     baseUrl,
     variants,
     audioTracks,
-    subtitleTracks
+    subtitleTracks,
+    isDrm: drmSystems.size > 0,
+    drmSystems: [...drmSystems]
   };
 }
 
@@ -184,6 +217,7 @@ function parseMediaPlaylist(lines, baseUrl) {
   let pendingByteRange = null;
   let pendingDiscontinuity = false;
   let lastByteRangeEnd = 0;
+  const drmSystems = new Set();
 
   const segments = [];
 
@@ -220,6 +254,8 @@ function parseMediaPlaylist(lines, baseUrl) {
           iv: attrs.IV || null,
           keyFormat: attrs.KEYFORMAT || 'identity'
         };
+        const system = drmSystemForKeyFormat(attrs.KEYFORMAT);
+        if (system) drmSystems.add(system);
       }
       continue;
     }
@@ -283,6 +319,8 @@ function parseMediaPlaylist(lines, baseUrl) {
     isLive: !endList && playlistType !== 'VOD',
     map: currentMap,
     totalDuration,
+    isDrm: drmSystems.size > 0,
+    drmSystems: [...drmSystems],
     segments
   };
 }

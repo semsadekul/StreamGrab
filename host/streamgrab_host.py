@@ -145,6 +145,14 @@ def clean_headers(raw):
     return out
 
 
+def clamp_int(value, default, lo, hi):
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        n = default
+    return max(lo, min(hi, n))
+
+
 def validate_spec(spec):
     if not JOB_ID_RE.match(str(spec.get('jobId', ''))):
         raise ValueError('Invalid jobId')
@@ -166,7 +174,9 @@ def validate_spec(spec):
         'headers': clean_headers(spec.get('headers')),
         'outputDir': spec.get('outputDir') or '',
         'relPath': spec.get('relPath') or '',
-        'connections': max(1, min(16, int(spec.get('connections') or CONNECTIONS))),
+        'connections': clamp_int(spec.get('connections'), CONNECTIONS, 1, 16),
+        'retries': clamp_int(spec.get('retries'), RETRIES, 0, 10),
+        'timeout': clamp_int(spec.get('timeout'), 30, 5, 180),
     }
 
 
@@ -222,10 +232,10 @@ def http_open(url, headers, byte_range=None, timeout=30):
     return urllib.request.urlopen(req, timeout=timeout)
 
 
-def probe_size(url, headers):
+def probe_size(url, headers, timeout=30):
     """(size, supports_ranges). size is None when unknown."""
     try:
-        with http_open(url, headers, (0, 0)) as resp:
+        with http_open(url, headers, (0, 0), timeout) as resp:
             if resp.status == 206:
                 m = re.search(r'/(\d+)\s*$', resp.headers.get('Content-Range', ''))
                 if m:
@@ -240,10 +250,10 @@ def probe_size(url, headers):
 
 def fetch_range(job, url, headers, path, start, end):
     """Download [start, end] into path at offset start, retrying the whole range on failure."""
-    for attempt in range(RETRIES + 1):
+    for attempt in range(job.spec['retries'] + 1):
         written = 0
         try:
-            with http_open(url, headers, (start, end)) as resp, open(path, 'r+b') as f:
+            with http_open(url, headers, (start, end), job.spec['timeout']) as resp, open(path, 'r+b') as f:
                 if resp.status != 206:
                     raise RuntimeError(f'Server ignored Range request (HTTP {resp.status})')
                 f.seek(start)
@@ -262,14 +272,14 @@ def fetch_range(job, url, headers, path, start, end):
             raise
         except Exception:
             job.add_bytes(-written)
-            if attempt == RETRIES:
+            if attempt == job.spec['retries']:
                 raise
             time.sleep(min(8, 0.5 * 2 ** attempt))
 
 
 def download_file(job, url, dest, progress_span=(0.0, 1.0)):
     headers = job.spec['headers']
-    size, ranged = probe_size(url, headers)
+    size, ranged = probe_size(url, headers, job.spec['timeout'])
     if size:
         job.total += size
     lo, hi = progress_span
@@ -300,7 +310,7 @@ def download_file(job, url, dest, progress_span=(0.0, 1.0)):
         return
 
     # Single connection: unknown size, no range support, or small file.
-    with http_open(url, headers) as resp, open(dest, 'wb') as f:
+    with http_open(url, headers, timeout=job.spec['timeout']) as resp, open(dest, 'wb') as f:
         if not size:
             length = resp.headers.get('Content-Length')
             if length:
@@ -324,7 +334,11 @@ def run_ffmpeg(job, inputs, output_args, dest, progress_span=(0.0, 1.0)):
     header_blob = ''.join(f'{k}: {v}\r\n' for k, v in job.spec['headers'].items())
     for src, remote in inputs:
         if remote:
-            cmd += ['-protocol_whitelist', REMOTE_PROTOCOLS, '-reconnect', '1', '-reconnect_on_network_error', '1']
+            cmd += [
+                '-protocol_whitelist', REMOTE_PROTOCOLS,
+                '-reconnect', '1', '-reconnect_on_network_error', '1',
+                '-reconnect_streamed', '1', '-reconnect_delay_max', '5',
+            ]
             if header_blob:
                 cmd += ['-headers', header_blob]
         else:

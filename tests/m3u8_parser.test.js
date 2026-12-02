@@ -84,5 +84,30 @@ seg11.m4s
     const s1 = parsed.segments[1];
     assert.equal(s1.index, 11);
     assert.equal(s1.key, null);
+    assert.equal(parsed.isDrm, false);
+  });
+
+  it('detects DRM key formats but treats plain AES-128 as not DRM', () => {
+    const drm = parseM3u8(
+      `#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://key",KEYFORMAT="com.apple.streamingkeydelivery",KEYFORMATVERSIONS="1"
+#EXTINF:6,
+seg0.ts
+#EXT-X-ENDLIST`,
+      'https://cdn.example.com/media.m3u8'
+    );
+    assert.equal(drm.isDrm, true);
+    assert.deepEqual(drm.drmSystems, ['FairPlay']);
+  });
+
+  it('detects Widevine EXT-X-SESSION-KEY in a master playlist', () => {
+    const master = `#EXTM3U
+#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI="skd://key",KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
+#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1280x720
+720p.m3u8`;
+    const parsed = parseM3u8(master, 'https://cdn.example.com/master.m3u8');
+    assert.equal(parsed.isDrm, true);
+    assert.deepEqual(parsed.drmSystems, ['Widevine']);
   });
 });

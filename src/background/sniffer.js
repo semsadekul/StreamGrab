@@ -417,7 +417,7 @@ export function addDetectedMedia(tabId, item) {
       title: candidateTitle,
       poster: item.poster || meta?.poster || existing.poster || '',
       duration: item.duration || existing.duration || meta?.duration || 0,
-      isDrm: Boolean(item.isDrm || existing.isDrm || meta?.isDrm),
+      isDrm: Boolean(item.isDrm || existing.isDrm),
       headers: { ...(existing.headers || {}), ...(item.headers || {}) },
       size: isManifest ? null : (item.size ?? existing.size ?? null),
       variants:
@@ -449,7 +449,7 @@ export function addDetectedMedia(tabId, item) {
     duration: item.duration || meta?.duration || 0,
     quality: item.quality || (mediaType === MEDIA_TYPE.DIRECT ? 'source' : 'auto'),
     isAudioOnly: Boolean(item.isAudioOnly),
-    isDrm: Boolean(item.isDrm || meta?.isDrm),
+    isDrm: Boolean(item.isDrm),
     headers: item.headers || {},
     variants: Array.isArray(item.variants) ? item.variants : [],
     subtitles: Array.isArray(item.subtitles) ? item.subtitles : [],
@@ -521,7 +521,6 @@ export function updateTabPageMeta(tabId, meta) {
         pageUrl: meta.pageUrl || item.pageUrl,
         poster: meta.poster || item.poster,
         duration: item.duration || meta.duration || 0,
-        isDrm: Boolean(item.isDrm || meta.isDrm),
         subtitles: item.subtitles?.length ? item.subtitles : allTracks
       });
     }
@@ -544,7 +543,7 @@ export function updateTabPageMeta(tabId, meta) {
           poster: v.poster || meta.poster,
           duration: v.duration || meta.duration || 0,
           quality: srcObj.label || (v.height ? `${v.height}p` : 'source'),
-          isDrm: Boolean(v.hasMediaKeys || meta.isDrm),
+          isDrm: Boolean(v.hasMediaKeys),
           subtitles: v.tracks || [],
           ...classified
         });
@@ -569,7 +568,7 @@ export function updateTabPageMeta(tabId, meta) {
           poster: meta.poster,
           duration: a.duration || meta.duration || 0,
           isAudioOnly: true,
-          isDrm: Boolean(a.hasMediaKeys || meta.isDrm),
+          isDrm: Boolean(a.hasMediaKeys),
           ...classified
         });
       }

@@ -84,7 +84,14 @@ function renderDetails(item) {
   tbody.appendChild(createKvRow('Stream URL', item.url ? createCopyableUrl(item.url) : '—'));
   tbody.appendChild(createKvRow('Duration', item.duration ? formatDuration(item.duration) : '—'));
   tbody.appendChild(createKvRow('Size', item.size ? formatBytes(item.size) : 'Unknown'));
-  tbody.appendChild(createKvRow('DRM Detected', item.isDrm ? 'Yes (Protected)' : 'No'));
+  tbody.appendChild(
+    createKvRow(
+      'DRM Detected',
+      item.isDrm
+        ? `Yes (${item.drmSystems?.length ? item.drmSystems.join(', ') : 'Protected'})`
+        : 'No'
+    )
+  );
   tbody.appendChild(
     createKvRow('Detected At', item.detectedAt ? new Date(item.detectedAt).toLocaleString() : '—')
   );

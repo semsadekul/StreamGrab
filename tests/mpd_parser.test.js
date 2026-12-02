@@ -86,4 +86,20 @@ describe('DASH .mpd parser', () => {
       ]
     );
   });
+
+  it('detects DRM ContentProtection schemes', () => {
+    const mpd = `<MPD type="static" mediaPresentationDuration="PT6S">
+  <Period>
+    <AdaptationSet contentType="video" mimeType="video/mp4">
+      <ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"/>
+      <Representation id="v1" width="1280" height="720" bandwidth="2000000">
+        <SegmentTemplate media="seg-$Number$.m4s" initialization="init.mp4" duration="2" timescale="1" startNumber="1"/>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>`;
+    const parsed = parseMpd(mpd, 'https://cdn.example.com/manifest.mpd');
+    assert.equal(parsed.isDrm, true);
+    assert.deepEqual(parsed.drmSystems, ['Widevine']);
+  });
 });

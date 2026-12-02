@@ -59,6 +59,25 @@
       </section>
 
       <section class="page-card">
+        <h2 class="section-title">Connection &amp; Reliability</h2>
+        <p class="muted">On a slow or unstable connection, use fewer connections, more retries, and a longer timeout.</p>
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="opt-streamConnections">Connections per stream (1–8)</label>
+            <input id="opt-streamConnections" type="number" min="1" max="8" value="4" />
+          </div>
+          <div class="form-field">
+            <label for="opt-streamRetries">Retries per request (0–10)</label>
+            <input id="opt-streamRetries" type="number" min="0" max="10" value="4" />
+          </div>
+          <div class="form-field">
+            <label for="opt-streamTimeoutSec">Network timeout in seconds (5–180)</label>
+            <input id="opt-streamTimeoutSec" type="number" min="5" max="180" value="45" />
+          </div>
+        </div>
+      </section>
+
+      <section class="page-card">
         <h2 class="section-title">Download Engine</h2>
         <p id="host-status" class="muted">Checking local engine…</p>
         <div class="form-grid">

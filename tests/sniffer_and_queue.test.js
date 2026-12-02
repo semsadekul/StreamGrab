@@ -266,13 +266,14 @@ describe('Media Sniffer', () => {
     assert.ok(cards[0].variants.some((v) => v.id === 'yt_136'));
   });
 
-  it('stores, deduplicates, sorts, and updates page metadata for tab media', () => {
+  it('keeps DRM flags per item instead of applying page-level DRM to every stream', () => {
     const m1 = addDetectedMedia(42, {
       url: 'https://cdn.example.com/low.mp4',
       mediaType: MEDIA_TYPE.DIRECT,
       ext: 'mp4',
       size: 1000,
-      pageUrl: 'https://example.com/watch'
+      pageUrl: 'https://example.com/watch',
+      isDrm: true
     });
     const m2 = addDetectedMedia(42, {
       url: 'https://cdn.example.com/master.m3u8',
@@ -294,7 +295,9 @@ describe('Media Sniffer', () => {
     assert.equal(smart.length, 2);
     assert.equal(smart[0].mediaType, MEDIA_TYPE.HLS);
     assert.equal(smart[0].title, 'Awesome Stream');
-    assert.equal(smart[0].isDrm, true);
+    // Page-level DRM must not leak onto a stream with no DRM evidence of its own.
+    assert.equal(smart[0].isDrm, false);
+    assert.equal(smart.find((m) => m.id === m1.id).isDrm, true);
   });
 });
 

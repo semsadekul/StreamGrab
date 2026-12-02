@@ -37,7 +37,10 @@ export const DEFAULT_UI_SETTINGS = {
   smartNamingRules: [],
   engine: 'auto',
   hostOutputDir: '',
-  hostConnections: 8
+  hostConnections: 8,
+  streamConnections: 4,
+  streamRetries: 4,
+  streamTimeoutSec: 45
 };
 
 /**

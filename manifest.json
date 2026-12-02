@@ -4,7 +4,7 @@
   "name": "StreamGrab",
   "short_name": "StreamGrab",
   "version": "1.0.0",
-  "description": "100% free, zero-cooldown video and audio downloader for HLS, DASH, and direct media streams.",
+  "description": "Free video downloader for HLS, DASH, direct media, and YouTube. Pick quality, audio-only, resumable downloads. Does not bypass DRM.",
   "permissions": [
     "tabs",
     "offscreen",

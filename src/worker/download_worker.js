@@ -9,10 +9,15 @@ import { parseM3u8 } from './m3u8_parser.js';
 import { parseMpd } from './mpd_parser.js';
 import { remuxToParts, memoryOutput, createBoxSplitter, boxType, concatUint8Arrays } from './remuxer.js';
 
-const CONCURRENCY = 4;
+const DEFAULT_CONCURRENCY = 4;
 // Coalesce small stream chunks before each OPFS write to cut per-write IPC overhead.
 const OUTPUT_WRITE_BYTES = 4 * 1024 * 1024;
-const MAX_RETRIES = 3;
+const DEFAULT_RETRIES = 4;
+const DEFAULT_TIMEOUT_MS = 45_000;
+const RETRY_BASE_MS = 500;
+const RETRY_MAX_MS = 15_000;
+// Network and server-side hiccups are worth retrying; auth/not-found errors are not.
+const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 const FORBIDDEN_HEADERS = new Set([
   'accept-charset',
   'accept-encoding',
@@ -72,50 +77,191 @@ function sleep(ms, signal) {
   });
 }
 
-async function fetchWithRetry(url, { headers = {}, byteRange = null, signal } = {}) {
+class HttpError extends Error {
+  constructor(status, statusText, url, retryAfterMs = 0) {
+    super(`HTTP ${status} ${statusText} for ${url}`);
+    this.name = 'HttpError';
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+/** A stream we recognise but must not (or cannot) decrypt. */
+class UnsupportedStreamError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'UnsupportedStreamError';
+  }
+}
+
+function clampInt(value, min, max, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+/** Per-job connection settings, clamped to sane values. */
+function jobNetworkOptions(job) {
+  return {
+    concurrency: clampInt(job?.concurrency, 1, 8, DEFAULT_CONCURRENCY),
+    retries: clampInt(job?.retries, 0, 10, DEFAULT_RETRIES),
+    timeoutMs: clampInt(job?.timeoutMs, 5_000, 180_000, DEFAULT_TIMEOUT_MS)
+  };
+}
+
+function parseRetryAfter(resp) {
+  const raw = resp.headers.get('retry-after');
+  if (!raw) return 0;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds)) return Math.min(RETRY_MAX_MS, Math.max(0, seconds * 1000));
+  const date = Date.parse(raw);
+  if (Number.isFinite(date)) return Math.min(RETRY_MAX_MS, Math.max(0, date - Date.now()));
+  return 0;
+}
+
+/**
+ * fetch + optional body consumption with a per-attempt timeout.
+ * `consume` runs while the timeout is still armed, so a stalled body read is retried too.
+ * `retries` counts attempts *after* the first one; pass 0 for a single attempt.
+ */
+async function fetchWithRetry(url, {
+  headers = {},
+  byteRange = null,
+  rangeStart = null,
+  signal,
+  retries = DEFAULT_RETRIES,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  consume = null
+} = {}) {
   const reqHeaders = sanitizeHeaders(headers);
   if (byteRange && Number.isFinite(byteRange.offset) && Number.isFinite(byteRange.length)) {
     const end = byteRange.offset + byteRange.length - 1;
     reqHeaders.Range = `bytes=${byteRange.offset}-${end}`;
+  } else if (Number.isFinite(rangeStart) && rangeStart > 0) {
+    reqHeaders.Range = `bytes=${rangeStart}-`;
   }
 
   let lastErr;
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+  for (let attempt = 0; attempt <= retries; attempt++) {
     if (signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
+
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
+    let attemptError = null;
     try {
       const resp = await fetch(url, {
         method: 'GET',
         headers: reqHeaders,
-        signal
+        signal: controller.signal
       });
       if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status} ${resp.statusText} for ${url}`);
+        throw new HttpError(resp.status, resp.statusText, url, parseRetryAfter(resp));
       }
-      return resp;
+      return consume ? await consume(resp) : resp;
     } catch (err) {
-      if (err?.name === 'AbortError' || signal?.aborted) {
-        throw err;
+      if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
       }
-      lastErr = err;
-      if (attempt < MAX_RETRIES) {
-        await sleep(400 * Math.pow(2, attempt), signal);
-      }
+      attemptError = timedOut
+        ? new Error(`Timed out after ${Math.round(timeoutMs / 1000)}s for ${url}`)
+        : err;
+      lastErr = attemptError;
+      const retryable =
+        !(attemptError instanceof HttpError) || RETRYABLE_STATUS.has(attemptError.status);
+      if (!retryable) throw attemptError;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    }
+
+    if (attemptError && attempt < retries) {
+      const retryAfter = attemptError instanceof HttpError ? attemptError.retryAfterMs : 0;
+      const wait = Math.min(
+        RETRY_MAX_MS,
+        Math.max(retryAfter, RETRY_BASE_MS * Math.pow(2, attempt))
+      );
+      await sleep(wait + Math.round(Math.random() * 250), signal);
     }
   }
   throw lastErr || new Error(`Failed to fetch ${url}`);
 }
 
-async function fetchBytes(url, opts) {
-  const resp = await fetchWithRetry(url, opts);
-  const buf = await resp.arrayBuffer();
-  return new Uint8Array(buf);
+async function fetchBytes(url, opts = {}) {
+  return fetchWithRetry(url, {
+    ...opts,
+    consume: async (resp) => new Uint8Array(await resp.arrayBuffer())
+  });
 }
 
-async function fetchText(url, opts) {
-  const resp = await fetchWithRetry(url, opts);
-  return resp.text();
+async function fetchText(url, opts = {}) {
+  return fetchWithRetry(url, {
+    ...opts,
+    consume: (resp) => resp.text()
+  });
+}
+
+/** reader.read() with a stall timer; a silent connection is cancelled and retried. */
+function readWithTimeout(reader, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reader.cancel().catch(() => {});
+      reject(new Error(`Connection stalled for ${Math.round(timeoutMs / 1000)}s`));
+    }, timeoutMs);
+
+    reader.read().then(
+      (result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+/** Refuse streams whose keys we cannot obtain: DRM needs a license server. */
+function assertHlsDownloadable(parsed) {
+  if (parsed?.isDrm) {
+    const systems = parsed.drmSystems?.length ? ` (${parsed.drmSystems.join(', ')})` : '';
+    throw new UnsupportedStreamError(
+      `This stream is DRM-protected${systems} and cannot be downloaded.`
+    );
+  }
+  const unsupported = (parsed?.segments || []).find(
+    (seg) => seg.key && seg.key.method && seg.key.method !== 'AES-128'
+  );
+  if (unsupported) {
+    throw new UnsupportedStreamError(
+      `This stream uses ${unsupported.key.method} encryption, which StreamGrab cannot decrypt.`
+    );
+  }
+}
+
+function assertDashDownloadable(mpd) {
+  if (mpd?.isDrm) {
+    const systems = mpd.drmSystems?.length ? ` (${mpd.drmSystems.join(', ')})` : '';
+    throw new UnsupportedStreamError(
+      `This stream is DRM-protected${systems} and cannot be downloaded.`
+    );
+  }
 }
 
 /**
@@ -297,12 +443,14 @@ function selectVariant(variants, preferredQuality) {
 
 async function handleHlsJob(job, signal, store) {
   const { jobId, url, audioUrl, mode, headers, preferredQuality } = job;
+  const { concurrency, retries, timeoutMs } = jobNetworkOptions(job);
+  const net = { headers, signal, retries, timeoutMs };
   const startTime = Date.now();
   let bytesReceived = 0;
 
   postProgress(jobId, { progress: 0, bytesReceived: 0, totalBytes: 0, speedBps: 0, stage: 'fetching' });
 
-  const playlistText = await fetchText(url, { headers, signal });
+  const playlistText = await fetchText(url, net);
   let parsed = parseM3u8(playlistText, url);
 
   let selectedAudioUrl = audioUrl || '';
@@ -321,11 +469,11 @@ async function handleHlsJob(job, signal, store) {
       }
     }
     if (mode === 'audio_mp3' && selectedAudioUrl) {
-      const audioText = await fetchText(selectedAudioUrl, { headers, signal });
+      const audioText = await fetchText(selectedAudioUrl, net);
       parsed = parseM3u8(audioText, selectedAudioUrl);
       selectedAudioUrl = '';
     } else {
-      const mediaText = await fetchText(variant.uri, { headers, signal });
+      const mediaText = await fetchText(variant.uri, net);
       parsed = parseM3u8(mediaText, variant.uri);
     }
   }
@@ -333,17 +481,20 @@ async function handleHlsJob(job, signal, store) {
   if (parsed.type !== 'media' || parsed.segments.length === 0) {
     throw new Error('HLS playlist contains no media segments');
   }
+  assertHlsDownloadable(parsed);
 
   let audioSegments = [];
   let audioInit = null;
   if (selectedAudioUrl && mode !== 'audio_mp3') {
     try {
-      const audioText = await fetchText(selectedAudioUrl, { headers, signal });
+      const audioText = await fetchText(selectedAudioUrl, net);
       const audioParsed = parseM3u8(audioText, selectedAudioUrl);
       if (audioParsed.type === 'media' && audioParsed.segments.length > 0) {
+        assertHlsDownloadable(audioParsed);
         audioSegments = audioParsed.segments;
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof UnsupportedStreamError) throw err;
       // Proceed with primary stream if separate audio playlist fails
     }
   }
@@ -351,7 +502,7 @@ async function handleHlsJob(job, signal, store) {
   const keyCache = new Map();
   async function getKeyBytes(keyUri) {
     if (keyCache.has(keyUri)) return keyCache.get(keyUri);
-    const bytes = await fetchBytes(keyUri, { headers, signal });
+    const bytes = await fetchBytes(keyUri, net);
     keyCache.set(keyUri, bytes);
     return bytes;
   }
@@ -359,18 +510,16 @@ async function handleHlsJob(job, signal, store) {
   let videoInit = null;
   if (parsed.segments[0]?.map?.uri) {
     videoInit = await fetchBytes(parsed.segments[0].map.uri, {
-      headers,
-      byteRange: parsed.segments[0].map.byteRange,
-      signal
+      ...net,
+      byteRange: parsed.segments[0].map.byteRange
     });
     bytesReceived += videoInit.byteLength;
   }
 
   if (audioSegments[0]?.map?.uri) {
     audioInit = await fetchBytes(audioSegments[0].map.uri, {
-      headers,
-      byteRange: audioSegments[0].map.byteRange,
-      signal
+      ...net,
+      byteRange: audioSegments[0].map.byteRange
     });
     bytesReceived += audioInit.byteLength;
   }
@@ -396,9 +545,9 @@ async function handleHlsJob(job, signal, store) {
     const keys = [];
     await runPool(
       segments,
-      CONCURRENCY,
+      concurrency,
       async (seg, idx) => {
-        let data = await fetchBytes(seg.uri, { headers, byteRange: seg.byteRange, signal });
+        let data = await fetchBytes(seg.uri, { ...net, byteRange: seg.byteRange });
         bytesReceived += data.byteLength;
 
         if (seg.key && seg.key.method === 'AES-128' && seg.key.uri) {
@@ -442,13 +591,16 @@ async function handleHlsJob(job, signal, store) {
 
 async function handleDashJob(job, signal, store) {
   const { jobId, url, mode, headers, preferredQuality } = job;
+  const { concurrency, retries, timeoutMs } = jobNetworkOptions(job);
+  const net = { headers, signal, retries, timeoutMs };
   const startTime = Date.now();
   let bytesReceived = 0;
 
   postProgress(jobId, { progress: 0, bytesReceived: 0, totalBytes: 0, speedBps: 0, stage: 'fetching' });
 
-  const xmlText = await fetchText(url, { headers, signal });
+  const xmlText = await fetchText(url, net);
   const mpd = parseMpd(xmlText, url);
+  assertDashDownloadable(mpd);
 
   const videoTrack = mode === 'audio_mp3' ? null : selectVariant(mpd.videoTracks, preferredQuality);
   const audioTrack = mpd.audioTracks[0] || null;
@@ -460,11 +612,11 @@ async function handleDashJob(job, signal, store) {
   let videoInit = null;
   let audioInit = null;
   if (videoTrack?.initUrl) {
-    videoInit = await fetchBytes(videoTrack.initUrl, { headers, signal });
+    videoInit = await fetchBytes(videoTrack.initUrl, net);
     bytesReceived += videoInit.byteLength;
   }
   if (audioTrack?.initUrl) {
-    audioInit = await fetchBytes(audioTrack.initUrl, { headers, signal });
+    audioInit = await fetchBytes(audioTrack.initUrl, net);
     bytesReceived += audioInit.byteLength;
   }
 
@@ -477,9 +629,9 @@ async function handleDashJob(job, signal, store) {
     const keys = [];
     await runPool(
       segs,
-      CONCURRENCY,
+      concurrency,
       async (seg, idx) => {
-        const data = await fetchBytes(seg.url, { headers, byteRange: seg.byteRange, signal });
+        const data = await fetchBytes(seg.url, { ...net, byteRange: seg.byteRange });
         bytesReceived += data.byteLength;
         const key = `${prefix}_${idx}`;
         keys[idx] = key;
@@ -522,71 +674,144 @@ async function handleDashJob(job, signal, store) {
 
 async function handleDirectJob(job, signal, store) {
   const { jobId, url, mode, headers } = job;
+  const { retries, timeoutMs } = jobNetworkOptions(job);
   const startTime = Date.now();
 
   postProgress(jobId, { progress: 0, bytesReceived: 0, totalBytes: 0, speedBps: 0, stage: 'fetching' });
 
-  const resp = await fetchWithRetry(url, { headers, signal });
-  const totalBytes = Number.parseInt(resp.headers.get('content-length') || '0', 10) || 0;
-  const contentType = (resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-
-  const out = await store.createOutput();
+  let out = await store.createOutput();
   let bytesReceived = 0;
+  let totalBytes = 0;
+  let contentType = '';
+  let lastErr = null;
 
-  if (resp.body && resp.body.getReader) {
-    const reader = resp.body.getReader();
-    while (true) {
-      if (signal?.aborted) {
-        await reader.cancel();
-        throw new DOMException('Aborted', 'AbortError');
+  const report = () => {
+    const elapsedSec = Math.max(0.1, (Date.now() - startTime) / 1000);
+    postProgress(jobId, {
+      progress: totalBytes > 0 ? Math.min(0.95, bytesReceived / totalBytes) : 0.5,
+      bytesReceived,
+      totalBytes,
+      speedBps: Math.round(bytesReceived / elapsedSec),
+      stage: 'fetching'
+    });
+  };
+
+  // A dropped connection resumes from the last flushed byte via a Range request.
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+
+    let reader = null;
+    try {
+      const resp = await fetchWithRetry(url, {
+        headers,
+        signal,
+        retries: 0,
+        timeoutMs,
+        rangeStart: bytesReceived
+      });
+
+      // The server ignored the resume range: start over in a fresh output file.
+      if (bytesReceived > 0 && resp.status !== 206) {
+        try {
+          await out.close();
+        } catch {
+          // The partial file is discarded with the job directory.
+        }
+        out = await store.createOutput();
+        bytesReceived = 0;
+        totalBytes = 0;
       }
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value && value.byteLength > 0) {
-        await out.write(value);
-        bytesReceived += value.byteLength;
-        const elapsedSec = Math.max(0.1, (Date.now() - startTime) / 1000);
-        postProgress(jobId, {
-          progress: totalBytes > 0 ? Math.min(0.95, bytesReceived / totalBytes) : 0.5,
-          bytesReceived,
-          totalBytes,
-          speedBps: Math.round(bytesReceived / elapsedSec),
-          stage: 'fetching'
-        });
+
+      const contentLength = Number.parseInt(resp.headers.get('content-length') || '0', 10) || 0;
+      if (resp.status === 206) {
+        totalBytes = contentLength ? bytesReceived + contentLength : 0;
+      } else if (contentLength) {
+        totalBytes = contentLength;
+      }
+      contentType =
+        (resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase() || contentType;
+
+      if (resp.body && resp.body.getReader) {
+        reader = resp.body.getReader();
+        for (;;) {
+          if (signal?.aborted) {
+            await reader.cancel().catch(() => {});
+            throw new DOMException('Aborted', 'AbortError');
+          }
+          const { done, value } = await readWithTimeout(reader, timeoutMs);
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            await out.write(value);
+            bytesReceived += value.byteLength;
+            report();
+          }
+        }
+      } else {
+        const buf = new Uint8Array(await resp.arrayBuffer());
+        await out.write(buf);
+        bytesReceived += buf.byteLength;
+        report();
+      }
+
+      const urlPath = url.split('?')[0].toLowerCase();
+      let ext = 'mp4';
+      let mimeType = contentType || 'video/mp4';
+
+      if (urlPath.endsWith('.vtt') || contentType === 'text/vtt') {
+        ext = 'vtt';
+        mimeType = 'text/vtt';
+      } else if (urlPath.endsWith('.srt')) {
+        ext = 'srt';
+        mimeType = 'application/x-subrip';
+      } else if (urlPath.endsWith('.webm') || contentType === 'video/webm') {
+        ext = 'webm';
+        mimeType = 'video/webm';
+      } else if (urlPath.endsWith('.mp3') || contentType === 'audio/mpeg') {
+        ext = 'mp3';
+        mimeType = 'audio/mpeg';
+      } else if (urlPath.endsWith('.m4a') || contentType === 'audio/mp4') {
+        ext = 'm4a';
+        mimeType = 'audio/mp4';
+      } else if (mode === 'audio_mp3') {
+        ext = 'm4a';
+        mimeType = 'audio/mp4';
+      }
+
+      const file = await out.close();
+      return { parts: [file], ext, mimeType };
+    } catch (err) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      lastErr = err;
+
+      // 403/404 and friends will not fix themselves; surface them immediately.
+      if (err instanceof HttpError && !RETRYABLE_STATUS.has(err.status) && err.status !== 416) {
+        throw err;
+      }
+
+      if (reader) {
+        await reader.cancel().catch(() => {});
+      }
+
+      // A stale resume offset (file changed or server disagrees): start over cleanly.
+      if (err instanceof HttpError && err.status === 416) {
+        try {
+          await out.close();
+        } catch {
+          // Ignore
+        }
+        out = await store.createOutput();
+        bytesReceived = 0;
+        totalBytes = 0;
+      }
+
+      if (attempt < retries) {
+        const wait = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * Math.pow(2, attempt));
+        await sleep(wait + Math.round(Math.random() * 250), signal);
       }
     }
-  } else {
-    const buf = new Uint8Array(await resp.arrayBuffer());
-    await out.write(buf);
-    bytesReceived = buf.byteLength;
   }
 
-  const file = await out.close();
-  const urlPath = url.split('?')[0].toLowerCase();
-  let ext = 'mp4';
-  let mimeType = contentType || 'video/mp4';
-
-  if (urlPath.endsWith('.vtt') || contentType === 'text/vtt') {
-    ext = 'vtt';
-    mimeType = 'text/vtt';
-  } else if (urlPath.endsWith('.srt')) {
-    ext = 'srt';
-    mimeType = 'application/x-subrip';
-  } else if (urlPath.endsWith('.webm') || contentType === 'video/webm') {
-    ext = 'webm';
-    mimeType = 'video/webm';
-  } else if (urlPath.endsWith('.mp3') || contentType === 'audio/mpeg') {
-    ext = 'mp3';
-    mimeType = 'audio/mpeg';
-  } else if (urlPath.endsWith('.m4a') || contentType === 'audio/mp4') {
-    ext = 'm4a';
-    mimeType = 'audio/mp4';
-  } else if (mode === 'audio_mp3') {
-    ext = 'm4a';
-    mimeType = 'audio/mp4';
-  }
-
-  return { parts: [file], ext, mimeType };
+  throw lastErr || new Error(`Failed to download ${url}`);
 }
 
 /**

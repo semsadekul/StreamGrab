@@ -75,7 +75,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
   // Download engine: 'auto' uses the local engine when installed, else the browser.
   engine: 'auto',
   hostOutputDir: '',
-  hostConnections: 8
+  hostConnections: 8,
+  // Per-stream resilience; lower connections + longer timeout help unstable links.
+  streamConnections: 4,
+  streamRetries: 4,
+  streamTimeoutSec: 45
 });
 
 export const DEFAULT_NAMING_TEMPLATE = '%title%';

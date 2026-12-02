@@ -23,6 +23,21 @@ function parseXmlAttributes(attrStr) {
   return attrs;
 }
 
+const DRM_SCHEMES = new Map([
+  ['urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed', 'Widevine'],
+  ['urn:uuid:9a04f079-9840-4286-ab92-e4be65d8f9e3', 'PlayReady'],
+  ['urn:uuid:94ce86fb-07ff-4f43-adb8-93d2fa968ca2', 'FairPlay'],
+  ['urn:uuid:e2719d58-a985-b3c9-781a-b030af78d30e', 'ClearKey'],
+  ['urn:mpeg:dash:mp4protection:2011', 'MPEG-CENC']
+]);
+
+/** Maps a DASH ContentProtection schemeIdUri to a DRM system name. */
+export function drmSystemForScheme(schemeIdUri) {
+  const normalized = String(schemeIdUri || '').trim().toLowerCase();
+  if (!normalized) return '';
+  return DRM_SCHEMES.get(normalized) || 'DRM';
+}
+
 /**
  * Lightweight XML tree parser sufficient for DASH MPD documents.
  */
@@ -212,14 +227,23 @@ export function parseMpd(xmlText, mpdUrl = '') {
   const videoTracks = [];
   const audioTracks = [];
   const subtitleTracks = [];
+  const drmSystems = new Set();
+
+  const collectProtection = (node) => {
+    for (const cp of findChildren(node, 'ContentProtection')) {
+      drmSystems.add(drmSystemForScheme(cp.attrs.schemeIdUri) || 'DRM');
+    }
+  };
 
   const periods = findChildren(mpd, 'Period');
   for (const period of periods) {
+    collectProtection(period);
     const periodBase = mergeBaseUrl(mpdBase, period);
     const periodDuration = parseIsoDuration(period.attrs.duration) || duration;
     const adaptationSets = findChildren(period, 'AdaptationSet');
 
     for (const adapt of adaptationSets) {
+      collectProtection(adapt);
       const adaptBase = mergeBaseUrl(periodBase, adapt);
       const adaptMime = (adapt.attrs.mimeType || '').toLowerCase();
       const contentType = (adapt.attrs.contentType || '').toLowerCase();
@@ -227,6 +251,7 @@ export function parseMpd(xmlText, mpdUrl = '') {
 
       const reps = findChildren(adapt, 'Representation');
       for (const rep of reps) {
+        collectProtection(rep);
         const repBase = mergeBaseUrl(adaptBase, rep);
         const mimeType = (rep.attrs.mimeType || adaptMime).toLowerCase();
         const width = Number.parseInt(rep.attrs.width || adapt.attrs.width || '0', 10) || 0;
@@ -279,6 +304,8 @@ export function parseMpd(xmlText, mpdUrl = '') {
   return {
     duration,
     isLive,
+    isDrm: drmSystems.size > 0,
+    drmSystems: [...drmSystems],
     videoTracks,
     audioTracks,
     subtitleTracks
