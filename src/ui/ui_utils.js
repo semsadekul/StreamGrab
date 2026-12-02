@@ -17,6 +17,7 @@ export const ACTIONS = {
   CLEAR_HISTORY: 'CLEAR_HISTORY',
   DELETE_HISTORY_ITEM: 'DELETE_HISTORY_ITEM',
   GET_SETTINGS: 'GET_SETTINGS',
+  GET_HOST_STATUS: 'GET_HOST_STATUS',
   UPDATE_SETTINGS: 'UPDATE_SETTINGS',
   GET_MEDIA_DETAILS: 'GET_MEDIA_DETAILS',
   SET_UI_MODE: 'SET_UI_MODE'
@@ -35,7 +36,10 @@ export const DEFAULT_UI_SETTINGS = {
   historyEnabled: true,
   historyRetentionDays: 30,
   notificationsEnabled: true,
-  smartNamingRules: []
+  smartNamingRules: [],
+  engine: 'auto',
+  hostOutputDir: '',
+  hostConnections: 8
 };
 
 /**

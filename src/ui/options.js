@@ -21,8 +21,23 @@ const fields = {
   previewMode: document.getElementById('opt-previewMode'),
   historyEnabled: document.getElementById('opt-historyEnabled'),
   historyRetentionDays: document.getElementById('opt-historyRetentionDays'),
-  notificationsEnabled: document.getElementById('opt-notificationsEnabled')
+  notificationsEnabled: document.getElementById('opt-notificationsEnabled'),
+  engine: document.getElementById('opt-engine'),
+  hostOutputDir: document.getElementById('opt-hostOutputDir'),
+  hostConnections: document.getElementById('opt-hostConnections')
 };
+
+async function showHostStatus() {
+  const el = document.getElementById('host-status');
+  const res = await sendBgMessage(ACTIONS.GET_HOST_STATUS);
+  const info = res?.host;
+  if (!info) {
+    el.textContent = 'Local engine not detected. Run host/install.ps1 -ExtensionId ' + chrome.runtime.id;
+  } else {
+    el.textContent = `Local engine v${info.version} connected · saves to ${info.defaultDir}` +
+      (info.ffmpeg ? '' : ' · ffmpeg missing (HLS/DASH/MP3 need it)');
+  }
+}
 
 function populateForm(settings) {
   const s = { ...DEFAULT_UI_SETTINGS, ...settings };
@@ -38,6 +53,9 @@ function populateForm(settings) {
   fields.historyEnabled.checked = Boolean(s.historyEnabled);
   fields.historyRetentionDays.value = String(s.historyRetentionDays);
   fields.notificationsEnabled.checked = Boolean(s.notificationsEnabled);
+  fields.engine.value = s.engine;
+  fields.hostOutputDir.value = s.hostOutputDir || '';
+  fields.hostConnections.value = String(s.hostConnections);
   applyTheme(s.theme);
 }
 
@@ -56,7 +74,10 @@ function readForm() {
     previewMode: fields.previewMode.value,
     historyEnabled: fields.historyEnabled.checked,
     historyRetentionDays: retention,
-    notificationsEnabled: fields.notificationsEnabled.checked
+    notificationsEnabled: fields.notificationsEnabled.checked,
+    engine: fields.engine.value,
+    hostOutputDir: fields.hostOutputDir.value.trim(),
+    hostConnections: Math.min(16, Math.max(1, Number(fields.hostConnections.value) || 8))
   };
 }
 
@@ -64,6 +85,7 @@ async function init() {
   const res = await sendBgMessage(ACTIONS.GET_SETTINGS);
   const loaded = res?.settings || res || {};
   populateForm(loaded);
+  showHostStatus();
 
   fields.theme.addEventListener('change', () => applyTheme(fields.theme.value));
 

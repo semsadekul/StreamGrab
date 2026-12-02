@@ -16,6 +16,7 @@ export const MSG = Object.freeze({
   CLEAR_HISTORY: 'CLEAR_HISTORY',
   DELETE_HISTORY_ITEM: 'DELETE_HISTORY_ITEM',
   GET_SETTINGS: 'GET_SETTINGS',
+  GET_HOST_STATUS: 'GET_HOST_STATUS',
   UPDATE_SETTINGS: 'UPDATE_SETTINGS',
   GET_MEDIA_DETAILS: 'GET_MEDIA_DETAILS',
   PROBE_TAB: 'PROBE_TAB',
@@ -69,7 +70,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
   historyEnabled: true,
   historyRetentionDays: 30,
   notificationsEnabled: true,
-  smartNamingRules: []
+  smartNamingRules: [],
+  // Download engine: 'auto' uses the local engine when installed, else the browser.
+  engine: 'auto',
+  hostOutputDir: '',
+  hostConnections: 8
 });
 
 export const DEFAULT_NAMING_TEMPLATE = '%title%';

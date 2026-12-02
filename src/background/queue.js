@@ -14,11 +14,13 @@ export class DownloadQueue {
    * @param {Function} options.getSettings
    * @param {Function} [options.onUpdate]
    * @param {Function} [options.onComplete]
+   * @param {import('./native_host.js').NativeHost} [options.host] local download engine
    */
-  constructor({ getSettings, onUpdate, onComplete }) {
+  constructor({ getSettings, onUpdate, onComplete, host }) {
     this.getSettings = getSettings;
     this.onUpdate = onUpdate || (() => {});
     this.onComplete = onComplete || (() => {});
+    this.host = host || null;
 
     /** @type {Map<string, Object>} */
     this.jobs = new Map();
@@ -184,6 +186,8 @@ export class DownloadQueue {
     job.updatedAt = Date.now();
     this._emitUpdate();
 
+    if (await this._tryStartOnHost(job)) return;
+
     if (!useOffscreen) {
       await this._startDirectDownload(job);
       return;
@@ -212,6 +216,87 @@ export class DownloadQueue {
     } catch (err) {
       await this._failJob(job, err?.message || 'Failed to start offscreen job');
     }
+  }
+
+  /**
+   * Hand the job to the local engine when settings allow and it is installed.
+   * @returns {Promise<boolean>} true when the job was handled (started or failed) here.
+   */
+  async _tryStartOnHost(job) {
+    const settings = this.getSettings() || {};
+    const engine = settings.engine || 'auto';
+    if (engine === 'browser' || !this.host) return false;
+
+    const info = await this.host.connect();
+    const needsFfmpeg = job.mediaType !== MEDIA_TYPE.DIRECT || Boolean(job.audioUrl) || job.mode === 'audio_mp3';
+    const problem = !info
+      ? 'Local engine not installed (run host/install.ps1)'
+      : needsFfmpeg && !info.ffmpeg
+        ? 'Local engine has no ffmpeg (winget install Gyan.FFmpeg)'
+        : '';
+    if (problem) {
+      if (engine !== 'host') return false; // auto: fall back to the in-browser engine
+      await this._failJob(job, problem);
+      return true;
+    }
+
+    job.engine = 'host';
+    const sent = await this.host.post({
+      type: 'start',
+      job: {
+        jobId: job.id,
+        type: job.mediaType,
+        mode: job.mode,
+        url: job.url,
+        audioUrl: job.audioUrl || '',
+        headers: job.headers,
+        outputDir: settings.hostOutputDir || '',
+        relPath: job.fullPath,
+        connections: settings.hostConnections
+      }
+    });
+    if (!sent) await this._failJob(job, 'Local engine disconnected');
+    return true;
+  }
+
+  /**
+   * Route a message from the local engine.
+   * @param {{ type: string, jobId: string }} msg
+   */
+  async handleHostMessage(msg) {
+    if (msg?.type === 'progress') {
+      this.handleOffscreenProgress(msg);
+    } else if (msg?.type === 'error') {
+      await this.handleOffscreenError(msg);
+    } else if (msg?.type === 'complete') {
+      const job = this.jobs.get(msg.jobId);
+      if (!job || job.status === DOWNLOAD_STATUS.CANCELLED) return;
+      job.status = DOWNLOAD_STATUS.COMPLETED;
+      job.stage = 'completed';
+      job.progress = 1;
+      job.totalBytes = Number(msg.size) || job.totalBytes;
+      job.bytesReceived = job.totalBytes;
+      job.savedPath = msg.path;
+      job.filename = String(msg.path).split(/[\\/]/).pop() || job.filename;
+      job.updatedAt = Date.now();
+      this._emitUpdate();
+      this.onComplete(job);
+      this._pump();
+    }
+  }
+
+  /** The engine process went away: anything it was running is lost. */
+  async handleHostDisconnect() {
+    for (const job of this.jobs.values()) {
+      const active = job.status !== DOWNLOAD_STATUS.QUEUED && !this._isFinished(job);
+      if (job.engine === 'host' && active) {
+        await this._failJob(job, 'Local engine stopped unexpectedly');
+      }
+    }
+  }
+
+  _isFinished(job) {
+    return [DOWNLOAD_STATUS.COMPLETED, DOWNLOAD_STATUS.ERROR, DOWNLOAD_STATUS.CANCELLED].includes(job.status);
   }
 
   async _startDirectDownload(job) {
@@ -381,7 +466,8 @@ export class DownloadQueue {
    */
   async handleOffscreenError(payload) {
     const job = this.jobs.get(payload?.jobId);
-    if (!job) return;
+    // Engines echo "Download cancelled" after a cancel; keep the job cancelled, not errored.
+    if (!job || job.status === DOWNLOAD_STATUS.CANCELLED) return;
     await this._failJob(job, payload?.error || 'Offscreen processing error');
   }
 
@@ -470,7 +556,9 @@ export class DownloadQueue {
     await removeHeaderReplayRule(job.id);
     await removeHeaderReplayRule(`${job.id}_audio`);
 
-    if (
+    if (job.engine === 'host') {
+      this.host?.post({ type: 'cancel', jobId }).catch(() => {});
+    } else if (
       job.mediaType === MEDIA_TYPE.HLS ||
       job.mediaType === MEDIA_TYPE.DASH ||
       job.mode === 'audio_mp3'
@@ -506,6 +594,8 @@ export class DownloadQueue {
     job.bytesReceived = 0;
     job.error = '';
     job.chromeDownloadId = null;
+    job.engine = undefined;
+    job.savedPath = undefined;
     job.updatedAt = Date.now();
     this._emitUpdate();
     this._pump();
@@ -519,6 +609,9 @@ export class DownloadQueue {
   async deleteDownloadFile(jobId) {
     const job = this.jobs.get(jobId);
     if (!job) return false;
+    if (job.savedPath) {
+      await this.host?.post({ type: 'delete', path: job.savedPath });
+    }
     if (typeof job.chromeDownloadId === 'number') {
       try {
         await chrome.downloads.removeFile(job.chromeDownloadId);
@@ -542,6 +635,9 @@ export class DownloadQueue {
    */
   async openDownloadFolder(jobId) {
     const job = this.jobs.get(jobId);
+    if (job?.savedPath) {
+      return this.host ? this.host.post({ type: 'reveal', path: job.savedPath }) : false;
+    }
     if (!job || typeof job.chromeDownloadId !== 'number') return false;
     try {
       chrome.downloads.show(job.chromeDownloadId);

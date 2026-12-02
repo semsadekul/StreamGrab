@@ -16,6 +16,23 @@
 3. Enable **Developer mode** (toggle in the top-right corner).
 4. Click **Load unpacked** and select the `StreamGrab` project folder.
 
+## Local Download Engine (optional, Windows)
+
+The extension finds streams; the local engine downloads them outside the browser:
+multi-connection downloads, merging separate video/audio, real MP3, no file-size limit,
+saving to any allowed folder. Without it, StreamGrab uses its in-browser engine.
+
+1. Install Python 3 and ffmpeg (`winget install Gyan.FFmpeg`).
+2. Copy StreamGrab's ID from `chrome://extensions`.
+3. Run in PowerShell:
+   ```powershell
+   .\host\install.ps1 -ExtensionId <your-extension-id>
+   ```
+4. Reload the extension. Settings → Download Engine shows whether it is connected.
+
+Extra save folders go in `allowed_dirs` in `%LOCALAPPDATA%\StreamGrab\host_config.json`.
+Remove with `.\host\install.ps1 -Uninstall`. Host tests: `python -m unittest host/test_host.py`.
+
 ## Keyboard Shortcuts
 
 - `Alt+Up` — Select previous detected media or open downloader

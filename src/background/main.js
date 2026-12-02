@@ -17,6 +17,7 @@ import {
 } from './sniffer.js';
 import { addHistoryEntry, clearHistory, deleteHistoryItem, getHistory } from './history.js';
 import { DownloadQueue } from './queue.js';
+import { NativeHost } from './native_host.js';
 import { parseM3u8 } from '../worker/m3u8_parser.js';
 import { parseMpd } from '../worker/mpd_parser.js';
 
@@ -40,7 +41,13 @@ async function loadSettings() {
 
 const settingsReady = loadSettings();
 
+const host = new NativeHost({
+  onMessage: (msg) => queue.handleHostMessage(msg),
+  onDisconnect: () => queue.handleHostDisconnect()
+});
+
 const queue = new DownloadQueue({
+  host,
   getSettings: () => currentSettings,
   onUpdate: (downloads) => {
     broadcastStateUpdate({ downloads });
@@ -691,6 +698,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
       case MSG.GET_SETTINGS: {
         return { ok: true, settings: currentSettings };
+      }
+
+      case MSG.GET_HOST_STATUS: {
+        return { ok: true, host: await host.connect() };
       }
 
       case MSG.UPDATE_SETTINGS: {

@@ -59,6 +59,29 @@
       </section>
 
       <section class="page-card">
+        <h2 class="section-title">Download Engine</h2>
+        <p id="host-status" class="muted">Checking local engine…</p>
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="opt-engine">Engine</label>
+            <select id="opt-engine">
+              <option value="auto">Auto (local engine if installed)</option>
+              <option value="host">Local engine only</option>
+              <option value="browser">Browser only</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="opt-hostOutputDir">Local engine save folder</label>
+            <input id="opt-hostOutputDir" type="text" placeholder="Blank = Downloads folder (e.g. D:\Videos)" />
+          </div>
+          <div class="form-field">
+            <label for="opt-hostConnections">Connections per file (1–16)</label>
+            <input id="opt-hostConnections" type="number" min="1" max="16" value="8" />
+          </div>
+        </div>
+      </section>
+
+      <section class="page-card">
         <h2 class="section-title">Appearance &amp; Interface</h2>
         <div class="form-grid">
           <div class="form-field">

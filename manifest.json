@@ -15,6 +15,7 @@
     "declarativeNetRequest",
     "storage",
     "notifications",
+    "nativeMessaging",
     "contextMenus",
     "unlimitedStorage"
   ],

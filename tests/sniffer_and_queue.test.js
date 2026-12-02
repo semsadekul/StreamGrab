@@ -301,4 +301,87 @@ describe('DownloadQueue', () => {
     assert.equal(job2.status, DOWNLOAD_STATUS.CANCELLED);
     assert.ok(runtimeMessages.some((m) => m.type === MSG.OFFSCREEN_CANCEL_JOB && m.payload.jobId === job2.id));
   });
+
+  function fakeHost(info) {
+    const posts = [];
+    return { posts, connect: async () => info, post: async (msg) => (posts.push(msg), Boolean(info)) };
+  }
+  const tick = () => new Promise((r) => setTimeout(r, 10));
+
+  it('auto engine sends jobs to the local engine and completes them from its messages', async () => {
+    const host = fakeHost({ version: '1.0.0', ffmpeg: true, defaultDir: 'C:/Downloads' });
+    const completed = [];
+    const queue = new DownloadQueue({
+      host,
+      getSettings: () => ({ smartNamingRules: [], engine: 'auto', hostOutputDir: 'D:/Videos', hostConnections: 12 }),
+      onComplete: (job) => completed.push(job)
+    });
+    const job = queue.enqueue({
+      url: 'https://rr1.googlevideo.com/videoplayback?itag=137',
+      audioUrl: 'https://rr1.googlevideo.com/videoplayback?itag=140',
+      title: 'Clip',
+      mediaType: MEDIA_TYPE.DIRECT,
+      ext: 'mp4',
+      headers: { Cookie: 'a=1' }
+    });
+    await tick();
+
+    assert.equal(downloadCalls.length, 0, 'browser download must not start');
+    const start = host.posts.find((m) => m.type === 'start');
+    assert.equal(start.job.jobId, job.id);
+    assert.equal(start.job.audioUrl, 'https://rr1.googlevideo.com/videoplayback?itag=140');
+    assert.equal(start.job.outputDir, 'D:/Videos');
+    assert.equal(start.job.relPath, job.fullPath);
+    assert.equal(start.job.connections, 12);
+    assert.deepEqual(start.job.headers, { Cookie: 'a=1' });
+
+    await queue.handleHostMessage({ type: 'progress', jobId: job.id, progress: 0.4, stage: 'fetching' });
+    assert.equal(job.progress, 0.4);
+    await queue.handleHostMessage({ type: 'complete', jobId: job.id, path: 'D:\\Videos\\Clip (1).mp4', size: 42 });
+    assert.equal(job.status, DOWNLOAD_STATUS.COMPLETED);
+    assert.equal(job.filename, 'Clip (1).mp4');
+    assert.equal(completed.length, 1);
+
+    await queue.openDownloadFolder(job.id);
+    assert.deepEqual(host.posts.at(-1), { type: 'reveal', path: 'D:\\Videos\\Clip (1).mp4' });
+  });
+
+  it('auto engine falls back to the browser when the local engine is missing', async () => {
+    const queue = new DownloadQueue({ host: fakeHost(null), getSettings: () => ({ smartNamingRules: [], engine: 'auto' }) });
+    const job = queue.enqueue({ url: 'https://cdn.example.com/a.mp4', title: 'A', mediaType: MEDIA_TYPE.DIRECT, ext: 'mp4' });
+    await tick();
+    assert.equal(downloadCalls.length, 1);
+    assert.equal(job.engine, undefined);
+  });
+
+  it('host-only engine fails clearly when ffmpeg is missing for HLS', async () => {
+    const host = fakeHost({ version: '1.0.0', ffmpeg: false });
+    const queue = new DownloadQueue({ host, getSettings: () => ({ smartNamingRules: [], engine: 'host' }) });
+    const job = queue.enqueue({ url: 'https://cdn.example.com/m.m3u8', title: 'H', mediaType: MEDIA_TYPE.HLS, ext: 'mp4' });
+    await tick();
+    assert.equal(job.status, DOWNLOAD_STATUS.ERROR);
+    assert.match(job.error, /ffmpeg/);
+    assert.equal(host.posts.length, 0);
+  });
+
+  it('a cancelled host job stays cancelled when the engine echoes an error', async () => {
+    const host = fakeHost({ version: '1.0.0', ffmpeg: true });
+    const queue = new DownloadQueue({ host, getSettings: () => ({ smartNamingRules: [], engine: 'host' }) });
+    const job = queue.enqueue({ url: 'https://cdn.example.com/m.m3u8', title: 'H', mediaType: MEDIA_TYPE.HLS, ext: 'mp4' });
+    await tick();
+    await queue.cancelDownload(job.id);
+    assert.deepEqual(host.posts.at(-1), { type: 'cancel', jobId: job.id });
+    await queue.handleHostMessage({ type: 'error', jobId: job.id, error: 'Download cancelled' });
+    assert.equal(job.status, DOWNLOAD_STATUS.CANCELLED);
+  });
+
+  it('engine disconnect fails only its active jobs', async () => {
+    const host = fakeHost({ version: '1.0.0', ffmpeg: true });
+    const queue = new DownloadQueue({ host, getSettings: () => ({ smartNamingRules: [], engine: 'host' }) });
+    const job = queue.enqueue({ url: 'https://cdn.example.com/m.m3u8', title: 'H', mediaType: MEDIA_TYPE.HLS, ext: 'mp4' });
+    await tick();
+    await queue.handleHostDisconnect();
+    assert.equal(job.status, DOWNLOAD_STATUS.ERROR);
+    assert.match(job.error, /stopped/);
+  });
 });
