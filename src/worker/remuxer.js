@@ -150,6 +150,46 @@ function rewriteTrackIdInMoof(moofBytes, newTrackId) {
   return copy;
 }
 
+/**
+ * Splits a byte stream into whole top-level ISO-BMFF boxes (handles 64-bit sizes).
+ * push() returns the boxes completed so far, so a streamed fMP4 can be stored box by box.
+ */
+export function createBoxSplitter() {
+  let pending = new Uint8Array(0);
+  return {
+    push(chunk) {
+      pending = pending.length ? concatUint8Arrays([pending, chunk]) : new Uint8Array(chunk);
+      const boxes = [];
+      let offset = 0;
+      while (pending.length - offset >= 8) {
+        let size = readUint32BE(pending, offset);
+        if (size === 1) {
+          if (pending.length - offset < 16) break;
+          size = readUint32BE(pending, offset + 8) * 2 ** 32 + readUint32BE(pending, offset + 12);
+        } else if (size === 0) {
+          break; // box runs to end of stream: emitted by end()
+        }
+        if (size < 8) throw new Error(`Invalid MP4 box size ${size}`);
+        if (pending.length - offset < size) break;
+        boxes.push(pending.slice(offset, offset + size));
+        offset += size;
+      }
+      pending = pending.slice(offset);
+      return boxes;
+    },
+    /** Anything left over (a to-end-of-stream box, or a truncated tail). */
+    end() {
+      const rest = pending;
+      pending = new Uint8Array(0);
+      return rest.length ? [rest] : [];
+    }
+  };
+}
+
+export function boxType(box) {
+  return box.length >= 8 ? String.fromCharCode(box[4], box[5], box[6], box[7]) : '';
+}
+
 const EMPTY_TRACK = { count: 0, read: async () => new Uint8Array(0), part: async () => new Uint8Array(0) };
 
 // TS is fed to mux.js in batches this big; each flush ends a fragment, so bigger

@@ -7,7 +7,7 @@
 
 import { parseM3u8 } from './m3u8_parser.js';
 import { parseMpd } from './mpd_parser.js';
-import { remuxToParts, memoryOutput } from './remuxer.js';
+import { remuxToParts, memoryOutput, createBoxSplitter, boxType, concatUint8Arrays } from './remuxer.js';
 
 const CONCURRENCY = 4;
 // Coalesce small stream chunks before each OPFS write to cut per-write IPC overhead.
@@ -589,6 +589,117 @@ async function handleDirectJob(job, signal, store) {
   return { parts: [file], ext, mimeType };
 }
 
+/**
+ * YouTube SABR: stream the chosen video + audio formats with googlevideo's SabrStream, reusing
+ * the token the page's player was issued. Streams are fMP4; they are stored box by box in OPFS
+ * and merged like DASH tracks.
+ */
+async function handleSabrJob(job, signal, store) {
+  const { jobId, mode, sabr } = job;
+  if (!sabr?.url || !sabr.poToken) throw new Error('Missing YouTube stream details; play the video and try again');
+  const { SabrStream, buildSabrFormat, EnabledTrackTypes } = await import('../lib/googlevideo.js');
+
+  const audioOnly = mode === 'audio_mp3' || !sabr.videoItag;
+  const formats = (sabr.formats || []).map(buildSabrFormat);
+  const byItag = (itag) => formats.find((f) => f.itag === itag);
+  const videoFormat = audioOnly ? undefined : byItag(sabr.videoItag);
+  const audioFormat = byItag(sabr.audioItag);
+  if ((!audioOnly && !videoFormat) || !audioFormat) {
+    throw new Error('That YouTube quality is no longer offered; reload the page and try again');
+  }
+
+  const stream = new SabrStream({
+    videoId: sabr.videoId,
+    serverAbrStreamingUrl: sabr.url,
+    videoPlaybackUstreamerConfig: sabr.ustreamerConfig,
+    poToken: sabr.poToken,
+    clientInfo: sabr.clientInfo,
+    formats,
+    fetchFunction: (input, init) => fetch(input, { ...init, signal })
+  });
+  signal.addEventListener('abort', () => stream.abort().catch(() => {}), { once: true });
+  const failed = new Promise((_, reject) => stream.on('error', reject));
+
+  const { videoStream, audioStream } = stream.start({
+    videoFormat,
+    audioFormat,
+    enabledTrackTypes: audioOnly ? EnabledTrackTypes.AUDIO_ONLY : EnabledTrackTypes.VIDEO_AND_AUDIO,
+    isPostLiveDvr: false
+  });
+
+  const total = (videoFormat?.contentLength || 0) + (audioFormat.contentLength || 0);
+  const startTime = Date.now();
+  let received = 0;
+  let lastReport = 0;
+  const report = () => {
+    if (Date.now() - lastReport < 300) return;
+    lastReport = Date.now();
+    postProgress(jobId, {
+      progress: total ? Math.min(0.92, (received / total) * 0.92) : 0.5,
+      bytesReceived: received,
+      totalBytes: total,
+      speedBps: Math.round(received / Math.max(0.1, (Date.now() - startTime) / 1000)),
+      stage: 'fetching'
+    });
+  };
+
+  const read = async (readable, onBytes) => {
+    const reader = readable.getReader();
+    for (;;) {
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      const { done, value } = await reader.read();
+      if (done) return;
+      await onBytes(value instanceof Uint8Array ? value : new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+    }
+  };
+
+  const collect = async (readable, prefix) => {
+    const splitter = createBoxSplitter();
+    const init = [];
+    const keys = [];
+    const save = async (boxes) => {
+      for (const box of boxes) {
+        const type = boxType(box);
+        if (type === 'ftyp' || type === 'moov') {
+          init.push(box);
+        } else {
+          const key = `${prefix}_${keys.length}`;
+          await store.put(key, box);
+          keys.push(key);
+        }
+      }
+    };
+    await read(readable, async (bytes) => {
+      received += bytes.byteLength;
+      report();
+      await save(splitter.push(bytes));
+    });
+    await save(splitter.end());
+    return { init: init.length ? concatUint8Arrays(init) : null, keys };
+  };
+
+  const [video, audio] = await Promise.race([
+    Promise.all([
+      audioOnly ? read(videoStream, async () => {}).then(() => ({ init: null, keys: [] })) : collect(videoStream, 'v'),
+      collect(audioStream, 'a')
+    ]),
+    failed
+  ]);
+  if (!audio.keys.length || (!audioOnly && !video.keys.length)) {
+    throw new Error('YouTube sent no media (the token may have expired); replay the video and try again');
+  }
+
+  postProgress(jobId, { progress: 0.94, bytesReceived: received, totalBytes: received, speedBps: 0, stage: 'muxing' });
+  return remuxToParts({
+    video: store.track(video.keys),
+    audio: store.track(audio.keys),
+    videoInit: video.init,
+    audioInit: audio.init,
+    mode: audioOnly ? 'audio_mp3' : 'video',
+    createOutput: () => store.createOutput()
+  });
+}
+
 async function runJob(job) {
   const { jobId, type } = job;
   const controller = new AbortController();
@@ -602,6 +713,8 @@ async function runJob(job) {
       result = await handleHlsJob(job, controller.signal, store);
     } else if (type === 'dash') {
       result = await handleDashJob(job, controller.signal, store);
+    } else if (type === 'sabr') {
+      result = await handleSabrJob(job, controller.signal, store);
     } else {
       result = await handleDirectJob(job, controller.signal, store);
     }

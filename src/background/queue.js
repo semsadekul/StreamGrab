@@ -97,6 +97,7 @@ export class DownloadQueue {
       filename: naming.filename,
       fullPath: naming.fullPath,
       headers: payload.headers || {},
+      sabr: payload.sabr || null,
       status: DOWNLOAD_STATUS.QUEUED,
       stage: 'queued',
       progress: 0,
@@ -178,6 +179,7 @@ export class DownloadQueue {
     const useOffscreen =
       job.mediaType === MEDIA_TYPE.HLS ||
       job.mediaType === MEDIA_TYPE.DASH ||
+      job.mediaType === MEDIA_TYPE.SABR ||
       job.mode === 'audio_mp3';
 
     job.status = DOWNLOAD_STATUS.FETCHING;
@@ -195,7 +197,15 @@ export class DownloadQueue {
 
     try {
       await this._ensureOffscreenDocument();
-      await applyHeaderReplayRule(job.id, job.url, job.headers);
+      if (job.sabr) {
+        // googlevideo expects the player's origin, not chrome-extension://.
+        await applyHeaderReplayRule(job.id, 'https://googlevideo.com/', {
+          Origin: 'https://www.youtube.com',
+          Referer: 'https://www.youtube.com/'
+        });
+      } else {
+        await applyHeaderReplayRule(job.id, job.url, job.headers);
+      }
       if (job.audioUrl) {
         await applyHeaderReplayRule(`${job.id}_audio`, job.audioUrl, job.headers);
       }
@@ -210,7 +220,8 @@ export class DownloadQueue {
           audioUrl: job.audioUrl,
           mode: job.mode,
           headers: job.headers,
-          filename: job.filename
+          filename: job.filename,
+          sabr: job.sabr
         }
       });
     } catch (err) {
@@ -225,7 +236,8 @@ export class DownloadQueue {
   async _tryStartOnHost(job) {
     const settings = this.getSettings() || {};
     const engine = settings.engine || 'auto';
-    if (engine === 'browser' || !this.host) return false;
+    // SABR needs the googlevideo JS client, which only runs in the browser worker.
+    if (engine === 'browser' || !this.host || job.mediaType === MEDIA_TYPE.SABR) return false;
 
     const info = await this.host.connect();
     const needsFfmpeg = job.mediaType !== MEDIA_TYPE.DIRECT || Boolean(job.audioUrl) || job.mode === 'audio_mp3';
@@ -561,6 +573,7 @@ export class DownloadQueue {
     } else if (
       job.mediaType === MEDIA_TYPE.HLS ||
       job.mediaType === MEDIA_TYPE.DASH ||
+      job.mediaType === MEDIA_TYPE.SABR ||
       job.mode === 'audio_mp3'
     ) {
       chrome.runtime

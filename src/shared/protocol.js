@@ -31,6 +31,7 @@ export const MSG = Object.freeze({
   OFFSCREEN_JOB_ERROR: 'OFFSCREEN_JOB_ERROR',
 
   // Content <-> Background
+  SABR_CAPTURE: 'SABR_CAPTURE',
   PAGE_META_RESULT: 'PAGE_META_RESULT'
 });
 
@@ -48,7 +49,9 @@ export const DOWNLOAD_STATUS = Object.freeze({
 export const MEDIA_TYPE = Object.freeze({
   HLS: 'hls',
   DASH: 'dash',
-  DIRECT: 'direct'
+  DIRECT: 'direct',
+  // YouTube's server-driven streaming: downloaded with the player's own token (see background/sabr.js)
+  SABR: 'sabr'
 });
 
 export const STORAGE_KEYS = Object.freeze({

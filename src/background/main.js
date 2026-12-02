@@ -18,6 +18,14 @@ import {
 import { addHistoryEntry, clearHistory, deleteHistoryItem, getHistory } from './history.js';
 import { DownloadQueue } from './queue.js';
 import { NativeHost } from './native_host.js';
+import {
+  abrIdOf,
+  buildSabrJobSpec,
+  buildSabrVariants,
+  forgetSabrSessions,
+  parseSabrCapture,
+  rememberSabrSession
+} from './sabr.js';
 import { parseM3u8 } from '../worker/m3u8_parser.js';
 import { parseMpd } from '../worker/mpd_parser.js';
 
@@ -252,7 +260,12 @@ async function extractYouTubePlayerData(tabId, tabUrl) {
             hlsManifestUrl: streaming.hlsManifestUrl || '',
             dashManifestUrl: streaming.dashManifestUrl || '',
             formats: (streaming.formats || []).map(mapFmt).filter((f) => f.url),
-            adaptiveFormats: (streaming.adaptiveFormats || []).map(mapFmt).filter((f) => f.url)
+            adaptiveFormats: (streaming.adaptiveFormats || []).map(mapFmt).filter((f) => f.url),
+            // SABR: formats without URLs are streamed by the player; keep their metadata.
+            sabrUrl: streaming.serverAbrStreamingUrl || '',
+            ustreamerConfig:
+              pr.playerConfig?.mediaCommonConfig?.mediaUstreamerRequestConfig?.videoPlaybackUstreamerConfig || '',
+            rawAdaptive: (streaming.adaptiveFormats || []).map(({ url, signatureCipher, cipher, ...f }) => f)
           };
         } catch {
           return null;
@@ -332,9 +345,25 @@ async function extractYouTubePlayerData(tabId, tabUrl) {
       });
     }
 
-    const primaryUrl = yt.hlsManifestUrl || progressive[0]?.url || adaptiveVideo[0]?.url;
+    // Every quality YouTube only streams via SABR (most of them, nowadays).
+    const sabrVariants = yt.sabrUrl ? buildSabrVariants(yt.rawAdaptive, seenLabels) : [];
+    variants.push(...sabrVariants);
+    const sabrConfig = sabrVariants.length
+      ? {
+          videoId: yt.videoId,
+          abrId: abrIdOf(yt.sabrUrl),
+          ustreamerConfig: yt.ustreamerConfig,
+          formats: yt.rawAdaptive
+        }
+      : null;
+
+    const primaryUrl = yt.hlsManifestUrl || progressive[0]?.url || adaptiveVideo[0]?.url || yt.sabrUrl;
     if (primaryUrl) {
-      const primaryType = yt.hlsManifestUrl ? MEDIA_TYPE.HLS : MEDIA_TYPE.DIRECT;
+      const primaryType = yt.hlsManifestUrl
+        ? MEDIA_TYPE.HLS
+        : primaryUrl === yt.sabrUrl
+          ? MEDIA_TYPE.SABR
+          : MEDIA_TYPE.DIRECT;
       addDetectedMedia(tabId, {
         dedupeKey: `youtube:${yt.videoId || tabUrl}`,
         url: primaryUrl,
@@ -346,7 +375,8 @@ async function extractYouTubePlayerData(tabId, tabUrl) {
         mediaType: primaryType,
         ext: 'mp4',
         size: primaryType === MEDIA_TYPE.DIRECT ? (progressive[0]?.contentLength || null) : null,
-        variants
+        variants,
+        sabrConfig
       });
     }
 
@@ -461,6 +491,7 @@ if (chrome.webNavigation.onHistoryStateUpdated) {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   clearTabMedia(tabId);
+  forgetSabrSessions(tabId);
   probedTabs.delete(tabId);
   clearedTabs.delete(tabId);
   tabUrls.delete(tabId);
@@ -523,10 +554,17 @@ if (chrome.commands?.onCommand) {
 
 // --- Message Router ---
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || message.target === 'offscreen') return false;
 
   const { type, payload = {} } = message;
+
+  // YouTube page -> Background: a copy of the player's SABR request (content/yt_sabr_relay.js)
+  if (type === MSG.SABR_CAPTURE) {
+    const tabId = sender.tab?.id;
+    if (typeof tabId === 'number') rememberSabrSession(tabId, parseSabrCapture(payload.url, payload.body));
+    return false;
+  }
 
   // Offscreen -> Background events
   if (type === MSG.OFFSCREEN_JOB_PROGRESS) {
@@ -603,6 +641,16 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             ? mediaItem.variants.find((v) => v.id === selectedKey || v.label === selectedKey)
             : null;
 
+        let sabr = null;
+        if ((matchedVariant?.mediaType || mediaItem?.mediaType) === MEDIA_TYPE.SABR) {
+          if (!matchedVariant) return { ok: false, error: 'Pick a quality first' };
+          try {
+            sabr = buildSabrJobSpec(mediaItem.tabId, mediaItem, matchedVariant);
+          } catch (err) {
+            return { ok: false, error: err.message };
+          }
+        }
+
         const targetUrl = matchedVariant?.url || payload.url || mediaItem?.url;
         const job = queue.enqueue({
           ...(mediaItem || {}),
@@ -618,6 +666,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
               }
             : {}),
           ...payload,
+          sabr,
           url: targetUrl,
           headers: {
             ...(mediaItem?.headers || {}),
