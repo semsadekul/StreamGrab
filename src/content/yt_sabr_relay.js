@@ -3,6 +3,7 @@
  * to the background. The page can post anything, so only well-formed, bounded data passes.
  */
 const MAX_BODY_BYTES = 256 * 1024;
+let logged = false;
 
 window.addEventListener('message', (event) => {
   const data = event.data;
@@ -16,6 +17,10 @@ window.addEventListener('message', (event) => {
   }
   chrome.runtime
     .sendMessage({ type: 'SABR_CAPTURE', payload: { url: data.url, body: btoa(binary) } })
-    .then((res) => console.debug('[StreamGrab] SABR stream picked up:', res?.ok ? 'usable' : 'no token in request'))
+    .then((res) => {
+      if (logged) return;
+      logged = true;
+      console.debug('[StreamGrab] SABR stream picked up:', res?.ok ? 'usable' : 'no token in request');
+    })
     .catch(() => {});
 });
