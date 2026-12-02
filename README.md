@@ -119,6 +119,7 @@ If the footer still says **Browser engine**, the host is not connected — reins
 - **No streams detected:** start playback or seek, then reopen the popup. Streams loaded only inside a `blob:` URL or behind EME/DRM cannot be sniffed.
 - **Download says DRM-protected:** expected; see the DRM note above.
 - **HTTP 403 / expired link:** signed URLs expire. Reload the page, start playback again, and download promptly.
+- **HTTP 403 / `SERVER_FORBIDDEN` on a site that plays fine:** StreamGrab replays the page's captured `Referer`/`Cookie` headers for direct downloads and retries once through its worker. If it still fails, the link has expired or the server only permits playback — reload the page, start the video, and retry promptly.
 - **Download stalls on a weak connection:** lower **Connections per stream** to 1–2, raise retries to 8, and set the timeout to 90 s.
 - **YouTube download won't start:** play the video for a few seconds so StreamGrab can capture the SABR token, then retry.
 - **Popup feels slow or buttons do nothing:** update/reload the extension (this was a fixed YouTube re-probe loop) and try again.

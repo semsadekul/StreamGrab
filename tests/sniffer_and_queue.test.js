@@ -355,6 +355,63 @@ describe('DownloadQueue', () => {
     assert.ok(runtimeMessages.some((m) => m.type === MSG.OFFSCREEN_CANCEL_JOB && m.payload.jobId === job2.id));
   });
 
+  it('replays headers on direct downloads and retries a 403 through the worker', async () => {
+    const queue = new DownloadQueue({
+      getSettings: () => ({ maxConcurrent: 1, smartNamingRules: [], engine: 'browser' })
+    });
+    const job = queue.enqueue({
+      url: 'https://cdn.example.com/hotlink.mp4',
+      title: 'Hotlink',
+      mediaType: MEDIA_TYPE.DIRECT,
+      ext: 'mp4',
+      headers: { Referer: 'https://example.com/watch' }
+    });
+    await tick();
+
+    assert.equal(job.status, DOWNLOAD_STATUS.DOWNLOADING);
+    const rule = [...sessionRulesStore.values()].find(
+      (r) => r.condition?.requestDomains?.includes('cdn.example.com')
+    );
+    assert.ok(rule, 'direct download must register a header replay rule');
+    assert.ok(rule.action.requestHeaders.some((h) => h.header === 'Referer'));
+
+    await queue.handleDownloadChanged({
+      id: job.chromeDownloadId,
+      state: { current: 'interrupted' },
+      error: { current: 'SERVER_FORBIDDEN' }
+    });
+    await tick();
+
+    assert.equal(job.forceOffscreen, true);
+    const startMsg = runtimeMessages.find((m) => m.type === MSG.OFFSCREEN_START_JOB);
+    assert.ok(startMsg, '403 should retry through the offscreen worker');
+    assert.equal(startMsg.payload.jobId, job.id);
+    assert.equal(startMsg.payload.type, MEDIA_TYPE.DIRECT);
+  });
+
+  it('shows a readable message when a direct download is refused and cannot be retried', async () => {
+    const queue = new DownloadQueue({
+      getSettings: () => ({ maxConcurrent: 1, smartNamingRules: [], engine: 'browser' })
+    });
+    const job = queue.enqueue({
+      url: 'https://cdn.example.com/no-headers.mp4',
+      title: 'Refused',
+      mediaType: MEDIA_TYPE.DIRECT,
+      ext: 'mp4'
+    });
+    await tick();
+
+    await queue.handleDownloadChanged({
+      id: job.chromeDownloadId,
+      state: { current: 'interrupted' },
+      error: { current: 'SERVER_FORBIDDEN' }
+    });
+
+    assert.equal(job.status, DOWNLOAD_STATUS.ERROR);
+    assert.match(job.error, /HTTP 403/);
+    assert.match(job.error, /reload the page/i);
+  });
+
   function fakeHost(info) {
     const posts = [];
     return { posts, connect: async () => info, post: async (msg) => (posts.push(msg), Boolean(info)) };

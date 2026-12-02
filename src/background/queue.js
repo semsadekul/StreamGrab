@@ -8,6 +8,51 @@ import { applyHeaderReplayRule, removeHeaderReplayRule } from './header_replay.j
 
 const OFFSCREEN_PATH = 'src/offscreen/offscreen.html';
 
+const REPLAYABLE_KEYS = new Set([
+  'referer',
+  'origin',
+  'cookie',
+  'authorization',
+  'user-agent',
+  'accept-language'
+]);
+
+function hasReplayableHeaders(headers) {
+  return Object.keys(headers || {}).some((name) => {
+    const lower = name.toLowerCase();
+    return REPLAYABLE_KEYS.has(lower) || lower.startsWith('x-');
+  });
+}
+
+const DOWNLOAD_ERROR_MESSAGES = {
+  SERVER_FORBIDDEN:
+    'The server refused the download (HTTP 403). The link may have expired or require the page session — reload the page and try again.',
+  SERVER_UNAUTHORIZED:
+    'The server requires authorization (HTTP 401). Reload the page, sign in again, and retry.',
+  SERVER_BAD_CONTENT: 'The server returned an invalid or incomplete file.',
+  SERVER_FAILED: 'The server returned an error. Try again in a moment.',
+  SERVER_UNREACHABLE: 'The server could not be reached.',
+  SERVER_CERT_PROBLEM: 'The server has a certificate problem.',
+  NETWORK_FAILED: 'The network request failed. Check your connection and retry.',
+  NETWORK_TIMEOUT: 'The network timed out. Check your connection and retry.',
+  NETWORK_DISCONNECTED: 'The connection dropped. Retry when you are back online.',
+  NETWORK_CHANGED: 'The network changed during the download. Retry to resume.',
+  NETWORK_SERVER_DOWN: 'The server is down. Try again later.',
+  NETWORK_INVALID_REQUEST: 'The download request was rejected by the browser.',
+  FILE_NO_SPACE: 'Not enough disk space to save this file.',
+  FILE_ACCESS_DENIED: 'The file could not be written (access denied).',
+  FILE_NAME_TOO_LONG: 'The filename is too long for this folder.',
+  FILE_TOO_LARGE: 'The file is too large for the destination file system.',
+  FILE_VIRUS_INFECTED: 'Chrome blocked the file because it was flagged as unsafe.',
+  USER_CANCELED: 'Download cancelled.',
+  ABORTED: 'Download aborted.'
+};
+
+function describeDownloadError(raw) {
+  if (!raw) return 'Download interrupted';
+  return DOWNLOAD_ERROR_MESSAGES[String(raw).toUpperCase()] || `Download failed: ${raw}`;
+}
+
 export class DownloadQueue {
   /**
    * @param {Object} options
@@ -178,6 +223,7 @@ export class DownloadQueue {
   async _startJob(job) {
     const settings = this.getSettings() || {};
     const useOffscreen =
+      job.forceOffscreen ||
       job.mediaType === MEDIA_TYPE.HLS ||
       job.mediaType === MEDIA_TYPE.DASH ||
       job.mediaType === MEDIA_TYPE.SABR ||
@@ -319,6 +365,9 @@ export class DownloadQueue {
 
   async _startDirectDownload(job) {
     try {
+      // CDNs often require the page's Referer/Cookie; without replaying them
+      // chrome.downloads gets a 403 even though the player can fetch the file.
+      await applyHeaderReplayRule(job.id, job.url, job.headers);
       this.pendingFilenames.set(job.url, { fullPath: job.fullPath, jobId: job.id });
       const downloadId = await chrome.downloads.download({
         url: job.url,
@@ -340,6 +389,7 @@ export class DownloadQueue {
       });
       this._emitUpdate();
     } catch (err) {
+      await removeHeaderReplayRule(job.id);
       this.pendingFilenames.delete(job.url);
       await this._failJob(job, err?.message || 'Direct download failed');
     }
@@ -511,6 +561,8 @@ export class DownloadQueue {
 
     const state = delta.state?.current;
     if (state === 'complete') {
+      await removeHeaderReplayRule(job.id);
+      await removeHeaderReplayRule(`${job.id}_audio`);
       job.status = DOWNLOAD_STATUS.COMPLETED;
       job.stage = 'completed';
       job.progress = 100;
@@ -529,7 +581,31 @@ export class DownloadQueue {
         this._revokeOffscreenUrl(mapping.blobUrl);
       }
       if (job.status !== DOWNLOAD_STATUS.CANCELLED) {
-        await this._failJob(job, delta.error?.current || 'Download interrupted');
+        const rawError = delta.error?.current || '';
+        // chrome.downloads cannot always replay Referer/Cookie, so a hotlink-
+        // protected CDN may 403 there while the page session works. Retry once
+        // through the offscreen worker, which fetches with the captured headers.
+        const retryInWorker =
+          !job.forceOffscreen &&
+          !mapping.blobUrl &&
+          (rawError === 'SERVER_FORBIDDEN' || rawError === 'SERVER_UNAUTHORIZED') &&
+          hasReplayableHeaders(job.headers);
+
+        if (retryInWorker) {
+          this.chromeDownloadMap.delete(delta.id);
+          this.pendingFilenames.delete(job.url);
+          job.forceOffscreen = true;
+          job.chromeDownloadId = null;
+          job.status = DOWNLOAD_STATUS.QUEUED;
+          job.stage = 'queued';
+          job.error = '';
+          job.updatedAt = Date.now();
+          this._emitUpdate();
+          this._pump();
+          return;
+        }
+
+        await this._failJob(job, describeDownloadError(rawError));
       }
     } else {
       job.updatedAt = Date.now();
@@ -577,6 +653,7 @@ export class DownloadQueue {
     if (job.engine === 'host') {
       this.host?.post({ type: 'cancel', jobId }).catch(() => {});
     } else if (
+      job.forceOffscreen ||
       job.mediaType === MEDIA_TYPE.HLS ||
       job.mediaType === MEDIA_TYPE.DASH ||
       job.mediaType === MEDIA_TYPE.SABR ||
