@@ -107,12 +107,23 @@ body {
 }
 
 /* Layout Modes */
+/* Popup grows with its content up to max-height, then the list scrolls. */
 body.is-popup {
-  width: 420px;
-  height: 560px;
+  width: 380px;
+  max-height: 560px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+
+body.is-popup .tab-panel.active,
+body.is-popup .panel-body {
+  flex: 0 1 auto;
+}
+
+body.is-popup .empty-state {
+  padding: 14px 16px 18px;
+  gap: 4px;
 }
 
 body.is-sidebar {
