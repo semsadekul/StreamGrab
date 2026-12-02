@@ -1,5 +1,6 @@
 {
   "manifest_version": 3,
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoAm8U1ZYiIcQuHMvsN8n49OjAM9NUKf9Tn+yZ8f5oZLGVS/FYqYClhM+fPfW7upz6EZc0owSua/eUwJ2CZVowrKYQNQSG8PnQMiAOGbRKKU+cBpHxaTId18UhhUlRfTMgJOYaIAKYp4apwDnvhSqfRCk8bUOV3fsdkqwG1a08KOhMo5Q33GcgF0Zo1mfF9d85GZ88kE2rYUKi0Hpxng96SBEcFOYIc/g0AbhOLnTSvF2uSMWQ/ds0jKxh8I18a0IwqPsPgS0zED3b56KwhEf2Jv44VAVheLbW5gi30vPj+akV2mJu99FJ86M35rduSYGMdbTYP3cqRjj7rvYINLpCwIDAQAB",
   "name": "StreamGrab",
   "short_name": "StreamGrab",
   "version": "1.0.0",
