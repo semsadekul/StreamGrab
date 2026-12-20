@@ -236,7 +236,7 @@ async function extractYouTubePlayerData(tabId, tabUrl) {
           const urlParams = new URLSearchParams(window.location.search);
           const currentVid =
             urlParams.get('v') ||
-            (window.location.pathname.match(/\/shorts\/([^/?]+)/) || [])[1] ||
+            (window.location.pathname.match(/\/(?:shorts|live|embed)\/([^/?]+)/) || [])[1] ||
             '';
           if (currentVid && pr.videoDetails.videoId && pr.videoDetails.videoId !== currentVid) {
             return null;
@@ -298,61 +298,63 @@ async function extractYouTubePlayerData(tabId, tabUrl) {
       .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
     const bestAudio = adaptiveAudio[0] || null;
 
-    const variants = [];
-    const seenLabels = new Set();
+    // Prefer SABR when available: raw playerResponse URLs carry untransformed `n=` tokens
+    // and return 403 when fetched directly, whereas SABR reuses the player's own session.
+    const sabrVariants = yt.sabrUrl ? buildSabrVariants(yt.rawAdaptive) : [];
+    const variants = [...sabrVariants];
+    const seenLabels = new Set(sabrVariants.map((v) => v.label));
 
-    // Progressive formats (video + audio in a single MP4)
-    for (const f of progressive.sort((a, b) => (b.height || 0) - (a.height || 0))) {
-      const label = f.qualityLabel || (f.height ? `${f.height}p` : `itag-${f.itag}`);
-      if (seenLabels.has(label)) continue;
-      seenLabels.add(label);
-      variants.push({
-        id: `yt_${f.itag}`,
-        label,
-        quality: label,
-        resolution: f.width && f.height ? `${f.width}x${f.height}` : '',
-        size: f.contentLength || 0,
-        url: f.url,
-        mediaType: MEDIA_TYPE.DIRECT,
-        ext: f.mimeType.includes('webm') ? 'webm' : 'mp4'
-      });
+    if (sabrVariants.length === 0) {
+      // Progressive formats (video + audio in a single MP4)
+      for (const f of progressive.sort((a, b) => (b.height || 0) - (a.height || 0))) {
+        const label = f.qualityLabel || (f.height ? `${f.height}p` : `itag-${f.itag}`);
+        if (seenLabels.has(label)) continue;
+        seenLabels.add(label);
+        variants.push({
+          id: `yt_${f.itag}`,
+          label,
+          quality: label,
+          resolution: f.width && f.height ? `${f.width}x${f.height}` : '',
+          size: f.contentLength || 0,
+          url: f.url,
+          mediaType: MEDIA_TYPE.DIRECT,
+          ext: f.mimeType.includes('webm') ? 'webm' : 'mp4'
+        });
+      }
+
+      // Adaptive video formats (when progressive isn't available at higher resolutions like 1080p+)
+      for (const f of adaptiveVideo.sort((a, b) => (b.height || 0) - (a.height || 0))) {
+        const label = f.qualityLabel || `${f.height}p`;
+        if (seenLabels.has(label)) continue;
+        seenLabels.add(label);
+        const totalSize = (f.contentLength || 0) + (bestAudio?.contentLength || 0);
+        variants.push({
+          id: `yt_${f.itag}`,
+          label,
+          quality: label,
+          resolution: f.width && f.height ? `${f.width}x${f.height}` : '',
+          size: totalSize || 0,
+          url: f.url,
+          audioUrl: bestAudio?.url || '',
+          mediaType: MEDIA_TYPE.DIRECT,
+          ext: f.mimeType.includes('webm') ? 'webm' : 'mp4'
+        });
+      }
+
+      if (bestAudio) {
+        variants.push({
+          id: 'audio_mp3',
+          label: 'Audio Only (MP3)',
+          quality: 'audio',
+          size: bestAudio.contentLength || 0,
+          url: bestAudio.url,
+          mediaType: MEDIA_TYPE.DIRECT,
+          mode: 'audio_mp3',
+          ext: 'mp3'
+        });
+      }
     }
 
-    // Adaptive video formats (when progressive isn't available at higher resolutions like 1080p+)
-    for (const f of adaptiveVideo.sort((a, b) => (b.height || 0) - (a.height || 0))) {
-      const label = f.qualityLabel || `${f.height}p`;
-      if (seenLabels.has(label)) continue;
-      seenLabels.add(label);
-      const totalSize = (f.contentLength || 0) + (bestAudio?.contentLength || 0);
-      variants.push({
-        id: `yt_${f.itag}`,
-        label,
-        quality: label,
-        resolution: f.width && f.height ? `${f.width}x${f.height}` : '',
-        size: totalSize || 0,
-        url: f.url,
-        audioUrl: bestAudio?.url || '',
-        mediaType: MEDIA_TYPE.DIRECT,
-        ext: f.mimeType.includes('webm') ? 'webm' : 'mp4'
-      });
-    }
-
-    if (bestAudio) {
-      variants.push({
-        id: 'audio_mp3',
-        label: 'Audio Only (MP3)',
-        quality: 'audio',
-        size: bestAudio.contentLength || 0,
-        url: bestAudio.url,
-        mediaType: MEDIA_TYPE.DIRECT,
-        mode: 'audio_mp3',
-        ext: 'mp3'
-      });
-    }
-
-    // Every quality YouTube only streams via SABR (most of them, nowadays).
-    const sabrVariants = yt.sabrUrl ? buildSabrVariants(yt.rawAdaptive, seenLabels) : [];
-    variants.push(...sabrVariants);
     const sabrConfig = sabrVariants.length
       ? {
           videoId: yt.videoId,
@@ -362,7 +364,7 @@ async function extractYouTubePlayerData(tabId, tabUrl) {
         }
       : null;
 
-    const primaryUrl = yt.hlsManifestUrl || progressive[0]?.url || adaptiveVideo[0]?.url || yt.sabrUrl;
+    const primaryUrl = yt.hlsManifestUrl || (sabrVariants.length ? yt.sabrUrl : progressive[0]?.url || adaptiveVideo[0]?.url || yt.sabrUrl);
     if (primaryUrl) {
       const primaryType = yt.hlsManifestUrl
         ? MEDIA_TYPE.HLS

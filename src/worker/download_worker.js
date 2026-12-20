@@ -840,7 +840,13 @@ async function handleSabrJob(job, signal, store) {
     poToken: sabr.poToken,
     clientInfo: sabr.clientInfo,
     formats,
-    fetchFunction: (input, init) => fetch(input, { ...init, signal })
+    fetchFunction: (input, init) => {
+      const combinedSignal =
+        init?.signal && typeof AbortSignal.any === 'function'
+          ? AbortSignal.any([signal, init.signal])
+          : signal;
+      return fetch(input, { ...init, signal: combinedSignal });
+    }
   });
   signal.addEventListener('abort', () => stream.abort().catch(() => {}), { once: true });
   const failed = new Promise((_, reject) => stream.on('error', reject));

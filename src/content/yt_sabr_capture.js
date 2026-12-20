@@ -7,21 +7,33 @@
  */
 (() => {
   const SABR_URL = /^https:\/\/[\w.-]+\.googlevideo\.com\/videoplayback\?/;
-  const MIN_GAP_MS = 4000; // tokens are long-lived; one copy every few seconds is plenty
-  let lastSent = 0;
+  const MIN_GAP_MS = 4000; // tokens are long-lived; one copy every few seconds per stream is plenty
+  const lastSentById = new Map();
 
   let loggedType = false;
 
+  function abrIdOf(url) {
+    try {
+      return new URL(url).searchParams.get('id') || '';
+    } catch {
+      return '';
+    }
+  }
+
   function send(url, bytes) {
     if (!bytes?.length) return;
+    const id = abrIdOf(url);
+    lastSentById.set(id, Date.now());
+    while (lastSentById.size > 10) lastSentById.delete(lastSentById.keys().next().value);
     window.postMessage({ source: 'streamgrab-sabr', url, body: bytes }, location.origin);
   }
 
   /** body: ArrayBuffer, typed array, Blob, or a Request to read it from. */
   function report(url, body) {
     try {
-      if (!SABR_URL.test(url) || !body || Date.now() - lastSent < MIN_GAP_MS) return;
-      lastSent = Date.now();
+      if (!SABR_URL.test(url) || !body) return;
+      const id = abrIdOf(url);
+      if (Date.now() - (lastSentById.get(id) || 0) < MIN_GAP_MS) return;
       if (body instanceof ArrayBuffer) return send(url, new Uint8Array(body.slice(0)));
       if (ArrayBuffer.isView(body)) {
         return send(url, new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength)));
